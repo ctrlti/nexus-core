@@ -72,11 +72,81 @@ class ReminderServiceTest {
         LocalDateTime scheduledTime = LocalDateTime.of(2026, 8, 29, 10, 0);
         Reminder reminder = new Reminder("Standup", scheduledTime, "DAILY");
 
-        reminderService.processTriggeredReminder(reminder);
+        reminderService.processTriggeredReminder(reminder, scheduledTime.plusSeconds(20));
 
         assertTrue(reminder.isActive());
         assertEquals(scheduledTime.plusDays(1), reminder.getRemindAt());
         verify(reminderRepository).save(reminder);
+    }
+
+    @Test
+    void processTriggeredReminder_shouldSkipMissedOccurrences() {
+        LocalDateTime scheduledTime = LocalDateTime.of(2026, 8, 29, 10, 0);
+        Reminder reminder = new Reminder("Standup", scheduledTime, "DAILY");
+
+        // Bot was down for three days
+        reminderService.processTriggeredReminder(reminder, scheduledTime.plusDays(3).plusHours(2));
+
+        assertEquals(scheduledTime.plusDays(4), reminder.getRemindAt());
+    }
+
+    @Test
+    void snoozeRecurring_shouldNotMoveSchedule() {
+        LocalDateTime scheduledTime = LocalDateTime.of(2026, 8, 29, 9, 0);
+        Reminder reminder = new Reminder("Pills", scheduledTime, "DAILY");
+
+        // Regular trigger at 09:00, then snoozed for one hour
+        reminderService.processTriggeredReminder(reminder, scheduledTime);
+        when(reminderRepository.findById(1L)).thenReturn(Optional.of(reminder));
+        reminderService.snoozeReminder(1L, scheduledTime.plusHours(1));
+
+        assertEquals(scheduledTime.plusDays(1), reminder.getRemindAt());
+        assertEquals(scheduledTime.plusHours(1), reminder.getSnoozedUntil());
+
+        // Snoozed trigger at 10:00 keeps tomorrow at 09:00
+        reminderService.processTriggeredReminder(reminder, scheduledTime.plusHours(1));
+
+        assertEquals(scheduledTime.plusDays(1), reminder.getRemindAt());
+        assertNull(reminder.getSnoozedUntil());
+        assertTrue(reminder.isActive());
+    }
+
+    @Test
+    void nagRecurring_shouldRepeatWithoutMovingSchedule() {
+        LocalDateTime scheduledTime = LocalDateTime.of(2026, 8, 29, 9, 0);
+        Reminder reminder = new Reminder("Pills", scheduledTime.plusDays(1), "DAILY");
+        reminder.setNagIntervalMinutes(15);
+
+        reminderService.processTriggeredReminder(reminder, scheduledTime.plusMinutes(15));
+
+        assertEquals(scheduledTime.plusDays(1), reminder.getRemindAt());
+        assertEquals(scheduledTime.plusMinutes(30), reminder.getSnoozedUntil());
+    }
+
+    @Test
+    void completeOccurrence_recurring_shouldKeepSeriesAndStopNag() {
+        LocalDateTime next = LocalDateTime.of(2026, 8, 30, 9, 0);
+        Reminder reminder = new Reminder("Pills", next, "WEEKLY");
+        reminder.setNagIntervalMinutes(15);
+        reminder.setSnoozedUntil(next.minusHours(20));
+        when(reminderRepository.findById(1L)).thenReturn(Optional.of(reminder));
+        when(reminderRepository.save(any(Reminder.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        Reminder done = reminderService.completeOccurrence(1L).orElseThrow();
+
+        assertTrue(done.isActive());
+        assertEquals(next, done.getRemindAt());
+        assertNull(done.getSnoozedUntil());
+        assertNull(done.getNagIntervalMinutes());
+    }
+
+    @Test
+    void completeOccurrence_oneTime_shouldDeactivate() {
+        Reminder reminder = new Reminder("Call", LocalDateTime.now(), "NONE");
+        when(reminderRepository.findById(1L)).thenReturn(Optional.of(reminder));
+        when(reminderRepository.save(any(Reminder.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        assertFalse(reminderService.completeOccurrence(1L).orElseThrow().isActive());
     }
 
     @Test

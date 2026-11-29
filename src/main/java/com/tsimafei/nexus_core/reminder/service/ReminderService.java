@@ -9,6 +9,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.List;
+import java.util.Optional;
 import java.time.DayOfWeek;
 import java.time.temporal.TemporalAdjusters;
 
@@ -76,35 +77,73 @@ public class ReminderService {
 
     @Transactional
     public void processTriggeredReminder(Reminder reminder) {
-        // If nag mode is enabled, keep nagging every X minutes until done
-        if (reminder.getNagIntervalMinutes() != null && reminder.getNagIntervalMinutes() > 0) {
-            reminder.setRemindAt(LocalDateTime.now().plusMinutes(reminder.getNagIntervalMinutes()));
+        processTriggeredReminder(reminder, LocalDateTime.now());
+    }
+
+    void processTriggeredReminder(Reminder reminder, LocalDateTime now) {
+        boolean nag = reminder.getNagIntervalMinutes() != null && reminder.getNagIntervalMinutes() > 0;
+
+        if (!reminder.isRecurring()) {
+            // If nag mode is enabled, keep nagging every X minutes until done
+            if (nag) {
+                reminder.setRemindAt(now.plusMinutes(reminder.getNagIntervalMinutes()));
+            } else {
+                reminder.setActive(false);
+            }
             reminderRepository.save(reminder);
             return;
         }
 
-        String interval = reminder.getRepeatInterval();
-
-        if ("DAILY".equalsIgnoreCase(interval)) {
-            reminder.setRemindAt(reminder.getRemindAt().plusDays(1));
-        } else if ("WEEKLY".equalsIgnoreCase(interval)) {
-            reminder.setRemindAt(reminder.getRemindAt().plusWeeks(1));
-        } else if ("MONTHLY".equalsIgnoreCase(interval)) {
-            reminder.setRemindAt(reminder.getRemindAt().plusMonths(1));
-        } else {
-            reminder.setActive(false);
+        // Regular occurrence: move to the next one in the future, skipping missed ones
+        if (reminder.getRemindAt() != null && !reminder.getRemindAt().isAfter(now)) {
+            LocalDateTime next = reminder.getRemindAt();
+            while (!next.isAfter(now)) {
+                next = nextOccurrence(next, reminder.getRepeatInterval());
+            }
+            reminder.setRemindAt(next);
         }
 
+        reminder.setSnoozedUntil(nag ? now.plusMinutes(reminder.getNagIntervalMinutes()) : null);
         reminderRepository.save(reminder);
+    }
+
+    private static LocalDateTime nextOccurrence(LocalDateTime from, String interval) {
+        return switch (interval.toUpperCase()) {
+            case "DAILY" -> from.plusDays(1);
+            case "WEEKLY" -> from.plusWeeks(1);
+            case "MONTHLY" -> from.plusMonths(1);
+            default -> throw new IllegalArgumentException("Unknown repeat interval: " + interval);
+        };
     }
 
     @Transactional
     public void setNagMode(Long id, int minutes) {
         reminderRepository.findById(id).ifPresent(reminder -> {
             reminder.setNagIntervalMinutes(minutes);
-            reminder.setRemindAt(LocalDateTime.now().plusMinutes(minutes));
+            LocalDateTime firstNag = LocalDateTime.now().plusMinutes(minutes);
+            if (reminder.isRecurring()) {
+                reminder.setSnoozedUntil(firstNag);
+            } else {
+                reminder.setRemindAt(firstNag);
+            }
             reminder.setActive(true);
             reminderRepository.save(reminder);
+        });
+    }
+
+    /**
+     * "Done" from a notification. A recurring reminder only closes the current
+     * occurrence and keeps its schedule; anything else is completed.
+     */
+    @Transactional
+    public Optional<Reminder> completeOccurrence(Long id) {
+        return reminderRepository.findById(id).map(reminder -> {
+            reminder.setNagIntervalMinutes(null);
+            reminder.setSnoozedUntil(null);
+            if (!reminder.isRecurring()) {
+                reminder.setActive(false);
+            }
+            return reminderRepository.save(reminder);
         });
     }
 
@@ -135,7 +174,11 @@ public class ReminderService {
     @Transactional
     public void snoozeReminder(Long id, LocalDateTime newRemindAt) {
         reminderRepository.findById(id).ifPresent(reminder -> {
-            reminder.setRemindAt(newRemindAt);
+            if (reminder.isRecurring()) {
+                reminder.setSnoozedUntil(newRemindAt);
+            } else {
+                reminder.setRemindAt(newRemindAt);
+            }
             reminder.setActive(true);
             reminderRepository.save(reminder);
         });

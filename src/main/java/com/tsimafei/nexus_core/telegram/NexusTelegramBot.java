@@ -233,11 +233,24 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
         } else if ("CANCEL_TASK_PICK".equals(data)) {
             // Return back to main task list
             sendActiveTasks(chatId);
-        } else if (data.startsWith("DONE_TASK_")) {
-            Long taskId = Long.parseLong(data.replace("DONE_TASK_", ""));
+        } else if (data.startsWith("REMOVE_TASK_")) {
+            // From the task list: completes the task, a recurring one with its whole series
+            Long taskId = Long.parseLong(data.replace("REMOVE_TASK_", ""));
             reminderService.deleteById(taskId);
             sendMessage(chatId, "✅ Task completed!", null, null);
             sendActiveTasks(chatId);
+        } else if (data.startsWith("DONE_TASK_")) {
+            // From a notification: a recurring reminder only closes this occurrence
+            Long taskId = Long.parseLong(data.replace("DONE_TASK_", ""));
+            reminderService.completeOccurrence(taskId).ifPresent(task -> {
+                if (task.isRecurring()) {
+                    sendMessage(chatId, String.format("✅ Done for now. Next: <b>%s</b>",
+                            task.getRemindAt().format(DATE_FORMATTER)), null, null);
+                } else {
+                    sendMessage(chatId, "✅ Task completed!", null, null);
+                    sendActiveTasks(chatId);
+                }
+            });
         } else if (data.startsWith("SNOOZE_")) {
             handleSnoozeCallback(chatId, data);
         } else if (data.startsWith("START_NAG_")) {
@@ -606,7 +619,7 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
 
             InlineKeyboardButton btn = InlineKeyboardButton.builder()
                     .text("#" + displayIndex)
-                    .callbackData("DONE_TASK_" + task.getId())
+                    .callbackData("REMOVE_TASK_" + task.getId())
                     .build();
 
             currentRow.add(btn);

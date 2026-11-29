@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.telegram.telegrambots.meta.api.methods.send.SendMessage;
+import org.telegram.telegrambots.meta.api.objects.CallbackQuery;
 import org.telegram.telegrambots.meta.api.objects.Chat;
 import org.telegram.telegrambots.meta.api.objects.Update;
 import org.telegram.telegrambots.meta.api.objects.message.Message;
@@ -15,6 +16,7 @@ import org.telegram.telegrambots.meta.generics.TelegramClient;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -81,6 +83,40 @@ class NexusTelegramBotTest {
         ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
         verify(telegramClient).execute(sent.capture());
         assertTrue(sent.getValue().getText().contains("&lt;b&gt;not bold&lt;/b&gt; &amp; co"));
+    }
+
+    @Test
+    void doneOnRecurringNotification_shouldKeepSeriesAndShowNextTime() throws Exception {
+        Reminder daily = new Reminder("Pills", LocalDateTime.of(2026, 8, 30, 9, 0), "DAILY");
+        when(reminderService.completeOccurrence(7L)).thenReturn(Optional.of(daily));
+
+        bot.consume(callbackUpdate("DONE_TASK_7"));
+
+        verify(reminderService, never()).deleteById(any());
+        ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
+        verify(telegramClient).execute(sent.capture());
+        assertEquals("✅ Done for now. Next: <b>30.08 09:00</b>", sent.getValue().getText());
+    }
+
+    @Test
+    void pickFromTaskList_shouldRemoveWholeTask() {
+        bot.consume(callbackUpdate("REMOVE_TASK_7"));
+
+        verify(reminderService).deleteById(7L);
+        verify(reminderService, never()).completeOccurrence(any());
+    }
+
+    private static Update callbackUpdate(String data) {
+        Message message = new Message();
+        message.setChat(Chat.builder().id(CHAT_ID).type("private").build());
+
+        CallbackQuery query = new CallbackQuery();
+        query.setData(data);
+        query.setMessage(message);
+
+        Update update = new Update();
+        update.setCallbackQuery(query);
+        return update;
     }
 
     private static Reminder reminder(Long id, String text) {

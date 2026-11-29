@@ -29,6 +29,15 @@ public class Reminder {
     @Column(name = "nag_interval_minutes")
     private Integer nagIntervalMinutes;
 
+    // Used by recurring reminders only, remindAt keeps the regular schedule
+    @Column(name = "snoozed_until")
+    private LocalDateTime snoozedUntil;
+
+    public LocalDateTime getSnoozedUntil() { return snoozedUntil; }
+    public void setSnoozedUntil(LocalDateTime snoozedUntil) { this.snoozedUntil = snoozedUntil; }
+
+    public boolean isRecurring() { return !"NONE".equalsIgnoreCase(repeatInterval); }
+
     public Integer getNagIntervalMinutes() { return nagIntervalMinutes; }
     public void setNagIntervalMinutes(Integer nagIntervalMinutes) { this.nagIntervalMinutes = nagIntervalMinutes; }
 
