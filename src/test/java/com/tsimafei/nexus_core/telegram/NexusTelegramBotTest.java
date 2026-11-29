@@ -1,31 +1,92 @@
 package com.tsimafei.nexus_core.telegram;
 
 import com.tsimafei.nexus_core.finance.service.FinanceService;
+import com.tsimafei.nexus_core.reminder.domain.Reminder;
 import com.tsimafei.nexus_core.reminder.service.ReminderService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.telegram.telegrambots.meta.api.methods.send.SendMessage;
 import org.telegram.telegrambots.meta.api.objects.Chat;
 import org.telegram.telegrambots.meta.api.objects.Update;
 import org.telegram.telegrambots.meta.api.objects.message.Message;
+import org.telegram.telegrambots.meta.exceptions.TelegramApiException;
 import org.telegram.telegrambots.meta.generics.TelegramClient;
 
+import java.time.LocalDateTime;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class NexusTelegramBotTest {
 
     private static final long CHAT_ID = 123456789L;
 
     private ReminderService reminderService;
+    private TelegramClient telegramClient;
     private NexusTelegramBot bot;
 
     @BeforeEach
     void setUp() {
         reminderService = mock(ReminderService.class);
+        telegramClient = mock(TelegramClient.class);
         bot = new NexusTelegramBot("token", String.valueOf(CHAT_ID),
-                mock(FinanceService.class), reminderService, mock(TelegramClient.class));
+                mock(FinanceService.class), reminderService, telegramClient);
+    }
+
+    @Test
+    void esc_shouldEscapeHtmlOnly() {
+        assertEquals("a &lt;b&gt; &amp; _c_ *d* `e` [f]", NexusTelegramBot.esc("a <b> & _c_ *d* `e` [f]"));
+        assertEquals("", NexusTelegramBot.esc(null));
+    }
+
+    @Test
+    void dueReminder_withSpecialChars_shouldBeSentAsEscapedHtml() throws Exception {
+        Reminder reminder = reminder(1L, "buy_milk *now* [x] <tag> & `code`");
+        when(reminderService.getDueReminders()).thenReturn(List.of(reminder));
+
+        bot.checkAndSendReminders();
+
+        ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
+        verify(telegramClient).execute(sent.capture());
+        assertEquals("HTML", sent.getValue().getParseMode());
+        assertTrue(sent.getValue().getText().endsWith("buy_milk *now* [x] &lt;tag&gt; &amp; `code`"));
+        verify(reminderService).processTriggeredReminder(reminder);
+    }
+
+    @Test
+    void dueReminder_whenSendFails_shouldStayDue() throws Exception {
+        Reminder reminder = reminder(1L, "Call doctor");
+        when(reminderService.getDueReminders()).thenReturn(List.of(reminder));
+        when(telegramClient.execute(any(SendMessage.class))).thenThrow(new TelegramApiException("network"));
+
+        bot.checkAndSendReminders();
+
+        verify(reminderService, never()).processTriggeredReminder(any());
+    }
+
+    @Test
+    void taskList_shouldEscapeTaskText() throws Exception {
+        when(reminderService.getAllActive()).thenReturn(List.of(reminder(1L, "<b>not bold</b> & co")));
+
+        bot.consume(textUpdate("/tasks"));
+
+        ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
+        verify(telegramClient).execute(sent.capture());
+        assertTrue(sent.getValue().getText().contains("&lt;b&gt;not bold&lt;/b&gt; &amp; co"));
+    }
+
+    private static Reminder reminder(Long id, String text) {
+        Reminder reminder = new Reminder(text, LocalDateTime.now().minusMinutes(1), "NONE");
+        reminder.setId(id);
+        return reminder;
     }
 
     @Test
