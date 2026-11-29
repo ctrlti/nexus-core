@@ -7,6 +7,7 @@ import com.tsimafei.nexus_core.reminder.domain.Reminder;
 import com.tsimafei.nexus_core.reminder.service.ReminderService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -33,6 +34,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 @Component
@@ -41,6 +43,13 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
     private static final Logger log = LoggerFactory.getLogger(NexusTelegramBot.class);
     private static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern("dd.MM HH:mm");
     private static final DateTimeFormatter TIME_FORMATTER = DateTimeFormatter.ofPattern("HH:mm");
+
+    // Reply keyboard labels, see build*Keyboard()
+    private static final Set<String> MENU_BUTTONS = Set.of(
+            "💰 Finance", "📝 Tasks & Notes", "⬅️ Main Menu",
+            "📊 Balance", "📜 History", "➕ Add Income", "➖ Add Expense",
+            "📋 List Tasks", "📌 Add Note",
+            "⏰ One-time Reminder", "🔄 Weekly Reminder", "🔄 Monthly Reminder");
 
     private final TelegramClient telegramClient;
     private final FinanceService financeService;
@@ -54,16 +63,22 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
     private final Map<String, Long> pendingSnoozeTasks = new ConcurrentHashMap<>();
     private final Map<String, Long> pendingNagTasks = new ConcurrentHashMap<>();
 
+    @Autowired
     public NexusTelegramBot(
             @Value("${nexus.telegram.bot-token}") String botToken,
             @Value("${nexus.telegram.authorized-chat-id}") String authorizedChatId,
             FinanceService financeService,
             ReminderService reminderService) {
+        this(botToken, authorizedChatId, financeService, reminderService, new OkHttpTelegramClient(botToken));
+    }
+
+    NexusTelegramBot(String botToken, String authorizedChatId, FinanceService financeService,
+                     ReminderService reminderService, TelegramClient telegramClient) {
         this.botToken = botToken;
         this.authorizedChatId = authorizedChatId;
         this.financeService = financeService;
         this.reminderService = reminderService;
-        this.telegramClient = new OkHttpTelegramClient(botToken);
+        this.telegramClient = telegramClient;
     }
 
     @Override
@@ -107,12 +122,27 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
 
         String messageText = update.getMessage().getText().trim();
 
-        if (userStates.containsKey(chatId)) {
+        // A menu button or command cancels any pending input
+        if (isMenuInput(messageText)) {
+            clearPendingInput(chatId);
+        } else if (userStates.containsKey(chatId)) {
             handleAwaitingInput(chatId, messageText);
             return;
         }
 
         handleCommand(chatId, messageText);
+    }
+
+    private static boolean isMenuInput(String text) {
+        return text.startsWith("/") || MENU_BUTTONS.contains(text);
+    }
+
+    private void clearPendingInput(String chatId) {
+        userStates.remove(chatId);
+        selectedAccounts.remove(chatId);
+        targetTransferAccounts.remove(chatId);
+        pendingSnoozeTasks.remove(chatId);
+        pendingNagTasks.remove(chatId);
     }
 
     private void handleCommand(String chatId, String text) {
