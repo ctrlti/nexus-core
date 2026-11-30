@@ -1,3 +1,10 @@
+# Keep at most 3 x 10 MB of logs per container
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   nexus-db:
     image: postgres:16-alpine
@@ -12,6 +19,7 @@ services:
       - nexus_pgdata:/var/lib/postgresql/data
     networks:
       - nexus-network
+    logging: *default-logging
 
   nexus-core:
     build: .
@@ -29,6 +37,7 @@ services:
       AUTHORIZED_CHAT_ID: ${AUTHORIZED_CHAT_ID}
     networks:
       - nexus-network
+    logging: *default-logging
 
 volumes:
   nexus_pgdata:
