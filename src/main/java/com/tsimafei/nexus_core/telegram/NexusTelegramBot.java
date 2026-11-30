@@ -22,6 +22,7 @@ import org.telegram.telegrambots.meta.api.methods.AnswerCallbackQuery;
 import org.telegram.telegrambots.meta.api.methods.send.SendMessage;
 import org.telegram.telegrambots.meta.api.objects.CallbackQuery;
 import org.telegram.telegrambots.meta.api.objects.Update;
+import org.telegram.telegrambots.meta.api.objects.message.Message;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.ReplyKeyboardMarkup;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardButton;
@@ -64,7 +65,7 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
     private final String botToken;
 
     // User of the update being handled; updates are handled one at a time on the polling thread
-    private final ThreadLocal<Long> currentUserId = new ThreadLocal<>();
+    private final ThreadLocal<BotUser> currentUser = new ThreadLocal<>();
 
     private final Map<String, String> userStates = new ConcurrentHashMap<>();
     private final Map<String, String> selectedAccounts = new ConcurrentHashMap<>();
@@ -91,11 +92,16 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
     }
 
     private Long userId() {
-        Long id = currentUserId.get();
-        if (id == null) {
+        BotUser user = currentUser.get();
+        if (user == null) {
             throw new IllegalStateException("No user for this update");
         }
-        return id;
+        return user.getId();
+    }
+
+    private boolean isAdmin() {
+        BotUser user = currentUser.get();
+        return user != null && user.isAdmin();
     }
 
     @Override
@@ -147,13 +153,77 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
         }
 
         String chatId = update.getMessage().getChatId().toString();
-        Optional<BotUser> user = activeUser(update.getMessage().getChatId());
+        Optional<BotUser> user = userService.findByTelegramId(update.getMessage().getChatId());
         if (user.isEmpty()) {
-            sendMessage(chatId, "Access denied.", null, null);
+            handleAccessRequest(update.getMessage());
             return;
         }
-        String messageText = update.getMessage().getText().trim();
-        runAs(user.get(), () -> handleText(chatId, messageText));
+        switch (user.get().getStatus()) {
+            case PENDING -> sendMessage(chatId, "⏳ Your access request is pending.", null, null);
+            case BLOCKED -> sendMessage(chatId, "Access denied.", null, null);
+            case ACTIVE -> {
+                if (update.getMessage().getFrom() != null) {
+                    userService.updateProfile(user.get(), update.getMessage().getFrom().getFirstName(),
+                            update.getMessage().getFrom().getUserName());
+                }
+                String messageText = update.getMessage().getText().trim();
+                runAs(user.get(), () -> handleText(chatId, messageText));
+            }
+        }
+    }
+
+    // First message from someone unknown: store a pending request and ask the admins
+    private void handleAccessRequest(Message message) {
+        String firstName = message.getFrom() != null ? message.getFrom().getFirstName() : null;
+        String username = message.getFrom() != null ? message.getFrom().getUserName() : null;
+        userService.requestAccess(message.getChatId(), firstName, username).ifPresent(request -> {
+            sendMessage(message.getChatId().toString(),
+                    "👋 Access request sent. You'll get a message when it's approved.", null, null);
+
+            InlineKeyboardRow row = new InlineKeyboardRow();
+            row.add(InlineKeyboardButton.builder().text("✅ Approve").callbackData("APPROVE_" + request.getId()).build());
+            row.add(InlineKeyboardButton.builder().text("❌ Reject").callbackData("REJECT_" + request.getId()).build());
+            InlineKeyboardMarkup markup = InlineKeyboardMarkup.builder().keyboard(List.of(row)).build();
+            for (BotUser admin : userService.getAdmins()) {
+                sendMessage(admin.getTelegramId().toString(),
+                        "🆕 Access request: " + describe(request), null, markup);
+            }
+        });
+    }
+
+    private static String describe(BotUser user) {
+        String name = user.getFirstName() != null ? esc(user.getFirstName()) : "no name";
+        return user.getUsername() != null ? name + " (@" + esc(user.getUsername()) + ")" : name;
+    }
+
+    private void handleApproval(String chatId, String data) {
+        if (!isAdmin()) {
+            return;
+        }
+        boolean approve = data.startsWith("APPROVE_");
+        Long requestId = Long.parseLong(data.substring(data.indexOf('_') + 1));
+        Optional<BotUser> changed = approve ? userService.approve(requestId) : userService.reject(requestId);
+        if (changed.isEmpty()) {
+            sendMessage(chatId, "This request was already handled.", null, null);
+            return;
+        }
+        BotUser user = changed.get();
+        String userChat = user.getTelegramId().toString();
+        if (approve) {
+            sendMessage(userChat, "✅ Access granted!", buildMainMenuKeyboard(), null);
+            sendMessage(chatId, "✅ Approved: " + describe(user), null, null);
+        } else {
+            sendMessage(userChat, "Access denied.", null, null);
+            sendMessage(chatId, "❌ Rejected: " + describe(user), null, null);
+        }
+    }
+
+    private void sendUsers(String chatId) {
+        StringBuilder sb = new StringBuilder("<b>Users</b>\n");
+        for (BotUser user : userService.getAllUsers()) {
+            sb.append(String.format("\n• %s — %s%s", describe(user), user.getStatus(), user.isAdmin() ? ", admin" : ""));
+        }
+        sendMessage(chatId, sb.toString(), null, null);
     }
 
     private Optional<BotUser> activeUser(long chatId) {
@@ -161,11 +231,11 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
     }
 
     private void runAs(BotUser user, Runnable action) {
-        currentUserId.set(user.getId());
+        currentUser.set(user);
         try {
             action.run();
         } finally {
-            currentUserId.remove();
+            currentUser.remove();
         }
     }
 
@@ -233,6 +303,14 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
                 sendMessage(chatId, "Format: <code>[Day] [HH:mm] [Text]</code>\nExample: <code>15 12:00 Pay rent</code>", null, null);
             }
 
+            case "/users" -> {
+                if (isAdmin()) {
+                    sendUsers(chatId);
+                } else {
+                    sendMessage(chatId, "Use buttons below to navigate.", buildMainMenuKeyboard(), null);
+                }
+            }
+
             // --- COMMAND PREFIXES ---
             case String s when s.startsWith("/transfer") ->
                     handleTransferCommand(chatId, text);
@@ -258,6 +336,11 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
     private void handleCallbackQuery(CallbackQuery query) {
         String chatId = query.getMessage().getChatId().toString();
         String data = query.getData();
+
+        if (data.startsWith("APPROVE_") || data.startsWith("REJECT_")) {
+            handleApproval(chatId, data);
+            return;
+        }
 
         if (data.startsWith("ACC_INC_")) {
             String accountName = data.replace("ACC_INC_", "");

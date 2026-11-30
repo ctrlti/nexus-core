@@ -38,6 +38,8 @@ class NexusTelegramBotTest {
     private static final Long USER = 1L;
 
     private ReminderService reminderService;
+    private UserService userService;
+    private BotUser owner;
     private TelegramClient telegramClient;
     private NexusTelegramBot bot;
 
@@ -45,11 +47,12 @@ class NexusTelegramBotTest {
     void setUp() {
         reminderService = mock(ReminderService.class);
         telegramClient = mock(TelegramClient.class);
-        UserService userService = mock(UserService.class);
-        BotUser user = new BotUser(CHAT_ID, "Owner", null, BotUser.Status.ACTIVE);
-        user.setId(USER);
-        when(userService.findByTelegramId(CHAT_ID)).thenReturn(Optional.of(user));
-        when(userService.findById(USER)).thenReturn(Optional.of(user));
+        userService = mock(UserService.class);
+        owner = new BotUser(CHAT_ID, "Owner", null, BotUser.Status.ACTIVE);
+        owner.setId(USER);
+        when(userService.findByTelegramId(CHAT_ID)).thenReturn(Optional.of(owner));
+        when(userService.findById(USER)).thenReturn(Optional.of(owner));
+        when(userService.getAdmins()).thenReturn(List.of(owner));
         bot = new NexusTelegramBot("token", mock(FinanceService.class), reminderService, userService, telegramClient);
     }
 
@@ -155,14 +158,97 @@ class NexusTelegramBotTest {
     }
 
     @Test
-    void unknownChat_shouldGetAccessDeniedAndTouchNothing() throws Exception {
+    void blockedUser_shouldGetAccessDeniedAndTouchNothing() throws Exception {
+        when(userService.findByTelegramId(999L)).thenReturn(Optional.of(stranger(BotUser.Status.BLOCKED)));
+
         bot.consume(textUpdate(999L, "/tasks"));
 
         verify(reminderService, never()).getActiveInListOrder(any());
+        SendMessage sent = onlyMessage();
+        assertEquals("999", sent.getChatId());
+        assertEquals("Access denied.", sent.getText());
+    }
+
+    @Test
+    void pendingUser_shouldBeToldToWait() throws Exception {
+        when(userService.findByTelegramId(999L)).thenReturn(Optional.of(stranger(BotUser.Status.PENDING)));
+
+        bot.consume(textUpdate(999L, "/tasks"));
+
+        verify(reminderService, never()).getActiveInListOrder(any());
+        assertEquals("⏳ Your access request is pending.", onlyMessage().getText());
+    }
+
+    @Test
+    void unknownPerson_shouldRequestAccessAndNotifyAdmin() throws Exception {
+        BotUser request = new BotUser(999L, "Anna", "anna_k", BotUser.Status.PENDING);
+        request.setId(2L);
+        when(userService.requestAccess(999L, "Anna", "anna_k")).thenReturn(Optional.of(request));
+
+        Update update = textUpdate(999L, "/start");
+        update.getMessage().setFrom(org.telegram.telegrambots.meta.api.objects.User.builder()
+                .id(999L).firstName("Anna").userName("anna_k").isBot(false).build());
+        bot.consume(update);
+
+        ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
+        verify(telegramClient, times(2)).execute(sent.capture());
+        assertEquals("999", sent.getAllValues().get(0).getChatId());
+        assertEquals("👋 Access request sent. You'll get a message when it's approved.", sent.getAllValues().get(0).getText());
+        SendMessage toAdmin = sent.getAllValues().get(1);
+        assertEquals(String.valueOf(CHAT_ID), toAdmin.getChatId());
+        assertEquals("🆕 Access request: Anna (@anna_k)", toAdmin.getText());
+        var keyboard = (org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup) toAdmin.getReplyMarkup();
+        assertEquals(List.of("APPROVE_2", "REJECT_2"),
+                keyboard.getKeyboard().get(0).stream().map(b -> b.getCallbackData()).toList());
+    }
+
+    @Test
+    void approveByAdmin_shouldGrantAccess() throws Exception {
+        owner.setAdmin(true);
+        BotUser approved = new BotUser(999L, "Anna", null, BotUser.Status.ACTIVE);
+        approved.setId(2L);
+        when(userService.approve(2L)).thenReturn(Optional.of(approved));
+
+        bot.consume(callbackUpdate("APPROVE_2"));
+
+        ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
+        verify(telegramClient, times(2)).execute(sent.capture());
+        assertEquals("999", sent.getAllValues().get(0).getChatId());
+        assertEquals("✅ Access granted!", sent.getAllValues().get(0).getText());
+        assertEquals("✅ Approved: Anna", sent.getAllValues().get(1).getText());
+    }
+
+    @Test
+    void approveByNonAdmin_shouldDoNothing() {
+        bot.consume(callbackUpdate("APPROVE_2"));
+
+        verify(userService, never()).approve(any());
+    }
+
+    @Test
+    void usersCommand_shouldBeForAdminsOnly() throws Exception {
+        when(userService.getAllUsers()).thenReturn(List.of(owner));
+
+        bot.consume(textUpdate("/users"));
+        owner.setAdmin(true);
+        bot.consume(textUpdate("/users"));
+
+        ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
+        verify(telegramClient, times(2)).execute(sent.capture());
+        assertEquals("Use buttons below to navigate.", sent.getAllValues().get(0).getText());
+        assertEquals("<b>Users</b>\n\n• Owner — ACTIVE, admin", sent.getAllValues().get(1).getText());
+    }
+
+    private static BotUser stranger(BotUser.Status status) {
+        BotUser user = new BotUser(999L, "Stranger", null, status);
+        user.setId(9L);
+        return user;
+    }
+
+    private SendMessage onlyMessage() throws Exception {
         ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
         verify(telegramClient).execute(sent.capture());
-        assertEquals("999", sent.getValue().getChatId());
-        assertEquals("Access denied.", sent.getValue().getText());
+        return sent.getValue();
     }
 
     @Test

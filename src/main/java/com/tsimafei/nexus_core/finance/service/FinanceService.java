@@ -132,6 +132,15 @@ public class FinanceService {
         transactionRepository.save(inTransaction);
     }
 
+    // Same set the owner started with in V1
+    @Transactional
+    public void createDefaultAccounts(Long userId) {
+        createAccount(userId, "USD Cash", "USD", "CASH");
+        createAccount(userId, "USD Card", "USD", "CARD");
+        createAccount(userId, "EUR Cash", "EUR", "CASH");
+        createAccount(userId, "EUR Card", "EUR", "CARD");
+    }
+
     @Transactional
     public Account createAccount(Long userId, String name, String currency, String type) {
         if (accountRepository.findByUserIdAndName(userId, name).isPresent()) {
