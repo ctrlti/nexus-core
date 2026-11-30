@@ -5,6 +5,7 @@ import com.tsimafei.nexus_core.finance.domain.Transaction;
 import com.tsimafei.nexus_core.finance.service.FinanceService;
 import com.tsimafei.nexus_core.reminder.domain.Reminder;
 import com.tsimafei.nexus_core.reminder.service.ReminderService;
+import com.tsimafei.nexus_core.reminder.service.ReminderTimeParser;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -32,6 +33,7 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -261,35 +263,6 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
         }
     }
 
-    private LocalDateTime parseDateTime(String input) {
-        String[] parts = input.trim().split(" ");
-
-        if (parts.length == 1) {
-            LocalTime time = LocalTime.parse(parts[0], TIME_FORMATTER);
-            LocalDateTime target = LocalDateTime.of(LocalDate.now(), time);
-            return target.isBefore(LocalDateTime.now()) ? target.plusDays(1) : target;
-        }
-
-        String datePart = parts[0];
-        String timePart = parts[1];
-        LocalTime time = LocalTime.parse(timePart, TIME_FORMATTER);
-
-        LocalDate date;
-        if (datePart.length() == 5) {
-            DateTimeFormatter formatter = DateTimeFormatter.ofPattern("dd.MM");
-            java.time.MonthDay monthDay = java.time.MonthDay.parse(datePart, formatter);
-            date = monthDay.atYear(LocalDate.now().getYear());
-            if (date.isBefore(LocalDate.now())) {
-                date = date.plusYears(1);
-            }
-        } else {
-            DateTimeFormatter formatter = DateTimeFormatter.ofPattern("dd.MM.yyyy");
-            date = LocalDate.parse(datePart, formatter);
-        }
-
-        return LocalDateTime.of(date, time);
-    }
-
     private void handleAwaitingInput(String chatId, String text) {
         String state = userStates.remove(chatId);
 
@@ -298,17 +271,16 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
                 reminderService.createNote(text);
                 sendMessage(chatId, "📌 Note saved!", buildTasksKeyboard(), null);
             } else if ("REMINDER".equals(state)) {
-                String[] parts = text.split(" ");
-                LocalDateTime remindAt;
-                String task;
-
-                if (parts[0].contains(".")) {
-                    remindAt = parseDateTime(parts[0] + " " + parts[1]);
-                    task = text.substring(parts[0].length() + parts[1].length() + 2).trim();
-                } else {
-                    remindAt = parseDateTime(parts[0]);
-                    task = text.substring(parts[0].length()).trim();
+                // "[dd.MM[.yyyy]] HH:mm text": the date part is optional
+                String firstToken = text.trim().split("\\s+", 2)[0];
+                int timeTokens = ReminderTimeParser.isDate(firstToken) ? 2 : 1;
+                String[] split = text.trim().split("\\s+", timeTokens + 1);
+                if (split.length <= timeTokens || split[timeTokens].isBlank()) {
+                    throw new IllegalArgumentException("Reminder text is missing");
                 }
+                String when = String.join(" ", Arrays.copyOf(split, timeTokens));
+                LocalDateTime remindAt = ReminderTimeParser.parse(when, LocalDateTime.now());
+                String task = split[timeTokens].trim();
 
                 Reminder reminder = reminderService.createOneTimeReminder(task, remindAt);
                 sendMessage(chatId, String.format("⏰ Reminder set for <b>%s</b>!",
@@ -373,7 +345,7 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
                     readableTime = String.format("+%dm (%s)", minutes, newTime.format(TIME_FORMATTER));
                 } else {
                     // Parse exact time or date (e.g. 18:30 or 25.09 14:00)
-                    newTime = parseDateTime(trimmed);
+                    newTime = ReminderTimeParser.parse(trimmed, LocalDateTime.now());
                     readableTime = newTime.format(DATE_FORMATTER);
                 }
 
@@ -381,6 +353,8 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
                 sendMessage(chatId, String.format("💤 Reminder snoozed until <b>%s</b>.", readableTime), buildTasksKeyboard(), null);
             }
 
+        } catch (ReminderTimeParser.PastTimeException e) {
+            sendMessage(chatId, "⚠️ This time has already passed. Operation canceled.", buildMainMenuKeyboard(), null);
         } catch (Exception e) {
             sendMessage(chatId, "⚠️ Invalid format. Operation canceled.", buildMainMenuKeyboard(), null);
         }
@@ -773,11 +747,14 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
         String[] parts = data.split("_");
         Long taskId = Long.parseLong(parts[2]);
 
-        // Handle custom minutes prompt
+        // Custom snooze: minutes, a time or a date
         if ("CUSTOM".equals(parts[1])) {
             pendingSnoozeTasks.put(chatId, taskId);
             userStates.put(chatId, "CUSTOM_SNOOZE");
-            sendMessage(chatId, "Enter snooze duration in minutes:\nExample: <code>20</code> or <code>45</code>", null, null);
+            sendMessage(chatId, "Enter snooze delay or exact time:\n\n" +
+                    "• Minutes: <code>45</code>\n" +
+                    "• Time today/tomorrow: <code>18:30</code>\n" +
+                    "• Specific date: <code>25.09 14:00</code>", null, null);
             return;
         }
 
@@ -791,17 +768,6 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
             int minutes = Integer.parseInt(parts[1]);
             newTime = LocalDateTime.now().plusMinutes(minutes);
             readableTime = String.format("+%dm (%s)", minutes, newTime.format(TIME_FORMATTER));
-        }
-
-        // Handle custom snooze prompt (minutes, specific time, or date)
-        if ("CUSTOM".equals(parts[1])) {
-            pendingSnoozeTasks.put(chatId, taskId);
-            userStates.put(chatId, "CUSTOM_SNOOZE");
-            sendMessage(chatId, "Enter snooze delay or exact time:\n\n" +
-                    "• Minutes: <code>45</code>\n" +
-                    "• Time today/tomorrow: <code>18:30</code>\n" +
-                    "• Specific date: <code>25.09 14:00</code>", null, null);
-            return;
         }
 
         reminderService.snoozeReminder(taskId, newTime);

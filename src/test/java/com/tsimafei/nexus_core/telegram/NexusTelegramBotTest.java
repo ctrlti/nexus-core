@@ -24,6 +24,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -104,6 +105,36 @@ class NexusTelegramBotTest {
 
         verify(reminderService).deleteById(7L);
         verify(reminderService, never()).completeOccurrence(any());
+    }
+
+    @Test
+    void reminderInThePast_shouldBeRejectedWithMessage() throws Exception {
+        bot.consume(textUpdate("⏰ One-time Reminder"));
+        bot.consume(textUpdate("01.01.2020 10:00 Too late"));
+
+        verify(reminderService, never()).createOneTimeReminder(anyString(), any(LocalDateTime.class));
+        ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
+        verify(telegramClient, times(2)).execute(sent.capture());
+        assertEquals("⚠️ This time has already passed. Operation canceled.", sent.getValue().getText());
+    }
+
+    @Test
+    void reminderWithoutText_shouldBeRejected() {
+        bot.consume(textUpdate("⏰ One-time Reminder"));
+        bot.consume(textUpdate("25.12 10:00"));
+
+        verify(reminderService, never()).createOneTimeReminder(anyString(), any(LocalDateTime.class));
+    }
+
+    @Test
+    void reminderWithDate_shouldKeepFullText() {
+        when(reminderService.createOneTimeReminder(anyString(), any(LocalDateTime.class)))
+                .thenAnswer(inv -> new Reminder(inv.getArgument(0), inv.getArgument(1), "NONE"));
+
+        bot.consume(textUpdate("⏰ One-time Reminder"));
+        bot.consume(textUpdate("31.12.2099  23:59  Call  mom"));
+
+        verify(reminderService).createOneTimeReminder("Call  mom", LocalDateTime.of(2099, 12, 31, 23, 59));
     }
 
     private static Update callbackUpdate(String data) {
