@@ -6,7 +6,7 @@ on:
 
 jobs:
   test:
-    name: Run Unit and Context Tests
+    name: Test and Build
     runs-on: ubuntu-latest
 
     steps:
@@ -23,8 +23,17 @@ jobs:
       - name: Make mvnw executable
         run: chmod +x mvnw
 
-      - name: Run Maven tests
-        run: ./mvnw clean test
+      # Runs the tests, then builds the jar
+      - name: Test and package
+        run: ./mvnw clean package
+
+      - name: Upload jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexus-core-jar
+          path: target/nexus-core-*.jar
+          if-no-files-found: error
+          retention-days: 7
 
   deploy:
     name: Deploy to VPS
@@ -32,19 +41,38 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Deploy application via SSH
+      - name: Download jar
+        uses: actions/download-artifact@v4
+        with:
+          name: nexus-core-jar
+          path: release
+
+      # The server only runs the jar; building there needs more memory than it has
+      - name: Copy jar to the server
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.SERVER_IP }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          source: "release/*.jar"
+          target: "nexus-core-release"
+          strip_components: 1
+          rm: true
+
+      - name: Restart the application
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.SERVER_IP }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
-          command_timeout: 15m
+          command_timeout: 10m
           timeout: 60s
           script: |
+            set -e
             cd ~/nexus-core
             git pull origin main
-            chmod +x mvnw
-            export MAVEN_OPTS="-Xmx512m"
-            ./mvnw clean package -DskipTests
-            docker compose down
+            rm -rf target
+            mkdir -p target
+            cp ~/nexus-core-release/*.jar target/
             docker compose up -d --build --remove-orphans
+            docker image prune -f
