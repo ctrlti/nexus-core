@@ -8,6 +8,8 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.time.DayOfWeek;
@@ -64,6 +66,30 @@ public class ReminderService {
 
     public List<Reminder> getAllActive() {
         return reminderRepository.findByActiveTrueOrderByCreatedAtDesc();
+    }
+
+    // Order shown in the task list, #1 is the first element:
+    // notes (newest first), then one-time reminders (soonest first), then recurring ones
+    public List<Reminder> getActiveInListOrder() {
+        List<Reminder> notes = new ArrayList<>();
+        List<Reminder> upcoming = new ArrayList<>();
+        List<Reminder> recurring = new ArrayList<>();
+
+        for (Reminder task : getAllActive()) {
+            if (task.getRemindAt() == null) {
+                notes.add(task);
+            } else if (!task.isRecurring()) {
+                upcoming.add(task);
+            } else {
+                recurring.add(task);
+            }
+        }
+        upcoming.sort(Comparator.comparing(Reminder::getRemindAt));
+
+        List<Reminder> ordered = new ArrayList<>(notes);
+        ordered.addAll(upcoming);
+        ordered.addAll(recurring);
+        return ordered;
     }
 
     public List<Reminder> getDueReminders() {

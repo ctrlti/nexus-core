@@ -490,60 +490,35 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
     }
 
     private void sendActiveTasks(String chatId) {
-        List<Reminder> allTasks = reminderService.getAllActive();
-        if (allTasks.isEmpty()) {
+        List<Reminder> tasks = reminderService.getActiveInListOrder();
+        if (tasks.isEmpty()) {
             sendMessage(chatId, "No active tasks or reminders.", buildTasksKeyboard(), null);
             return;
         }
 
-        // Split tasks into categories
-        List<Reminder> notes = new ArrayList<>();
-        List<Reminder> upcoming = new ArrayList<>();
-        List<Reminder> recurring = new ArrayList<>();
+        StringBuilder sb = new StringBuilder("<b>Active Tasks &amp; Reminders</b>\n");
+        String section = null;
 
-        for (Reminder task : allTasks) {
+        for (int i = 0; i < tasks.size(); i++) {
+            Reminder task = tasks.get(i);
+            int number = i + 1;
+
+            String taskSection = task.getRemindAt() == null ? "📌 <b>Notes:</b>"
+                    : task.isRecurring() ? "🔄 <b>Recurring:</b>" : "⏰ <b>Upcoming:</b>";
+            if (!taskSection.equals(section)) {
+                section = taskSection;
+                sb.append("\n").append(section).append("\n");
+            }
+
             if (task.getRemindAt() == null) {
-                notes.add(task);
-            } else if ("NONE".equalsIgnoreCase(task.getRepeatInterval())) {
-                upcoming.add(task);
-            } else {
-                recurring.add(task);
-            }
-        }
-
-        // Sort upcoming tasks by time (soonest first)
-        upcoming.sort((a, b) -> a.getRemindAt().compareTo(b.getRemindAt()));
-
-        StringBuilder sb = new StringBuilder("<b>Active Tasks &amp; Reminders</b>\n\n");
-        int counter = 1;
-
-        if (!notes.isEmpty()) {
-            sb.append("📌 <b>Notes:</b>\n");
-            for (Reminder task : notes) {
-                sb.append(String.format("• #%d %s\n", counter++, esc(task.getText())));
-            }
-            sb.append("\n");
-        }
-
-        if (!upcoming.isEmpty()) {
-            sb.append("⏰ <b>Upcoming:</b>\n");
-            for (Reminder task : upcoming) {
-                sb.append(String.format("• #%d %s — <b>%s</b>\n",
-                        counter++,
-                        esc(task.getText()),
-                        task.getRemindAt().format(DATE_FORMATTER)));
-            }
-            sb.append("\n");
-        }
-
-        if (!recurring.isEmpty()) {
-            sb.append("🔄 <b>Recurring:</b>\n");
-            for (Reminder task : recurring) {
+                sb.append(String.format("• #%d %s\n", number, esc(task.getText())));
+            } else if (task.isRecurring()) {
                 sb.append(String.format("• #%d [%s] %s — <b>%s</b>\n",
-                        counter++,
-                        task.getRepeatInterval(),
-                        esc(task.getText()),
+                        number, task.getRepeatInterval(), esc(task.getText()),
                         task.getRemindAt().format(DATE_FORMATTER)));
+            } else {
+                sb.append(String.format("• #%d %s — <b>%s</b>\n",
+                        number, esc(task.getText()), task.getRemindAt().format(DATE_FORMATTER)));
             }
         }
 
@@ -560,29 +535,11 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
     }
 
     private void showCompleteTaskSelection(String chatId) {
-        List<Reminder> allTasks = reminderService.getAllActive();
-        if (allTasks.isEmpty()) {
+        List<Reminder> orderedTasks = reminderService.getActiveInListOrder();
+        if (orderedTasks.isEmpty()) {
             sendMessage(chatId, "No active tasks to complete.", buildTasksKeyboard(), null);
             return;
         }
-
-        // Group and sort using the same order as in sendActiveTasks
-        List<Reminder> orderedTasks = new ArrayList<>();
-        List<Reminder> upcoming = new ArrayList<>();
-        List<Reminder> recurring = new ArrayList<>();
-
-        for (Reminder task : allTasks) {
-            if (task.getRemindAt() == null) {
-                orderedTasks.add(task);
-            } else if ("NONE".equalsIgnoreCase(task.getRepeatInterval())) {
-                upcoming.add(task);
-            } else {
-                recurring.add(task);
-            }
-        }
-        upcoming.sort((a, b) -> a.getRemindAt().compareTo(b.getRemindAt()));
-        orderedTasks.addAll(upcoming);
-        orderedTasks.addAll(recurring);
 
         List<InlineKeyboardRow> rows = new ArrayList<>();
         InlineKeyboardRow currentRow = new InlineKeyboardRow();
@@ -697,18 +654,24 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
     }
 
     private void handleDeleteReminder(String chatId, String text) {
+        int number;
         try {
-            String[] parts = text.split(" ");
-            Long id = Long.parseLong(parts[1].trim());
-            boolean deleted = reminderService.deleteById(id);
-            if (deleted) {
-                sendMessage(chatId, String.format("Task <code>[%d]</code> removed / completed!", id), buildTasksKeyboard(), null);
-            } else {
-                sendMessage(chatId, "Task not found with ID: " + id, buildTasksKeyboard(), null);
-            }
+            number = Integer.parseInt(text.trim().split("\\s+")[1]);
         } catch (Exception e) {
-            sendMessage(chatId, "Usage: <code>/done [ID]</code> or <code>/delete [ID]</code>", buildTasksKeyboard(), null);
+            sendMessage(chatId, "Usage: <code>/done N</code> or <code>/delete N</code>, N is the number in /tasks", buildTasksKeyboard(), null);
+            return;
         }
+
+        // N is the number shown in the task list, not the database id
+        List<Reminder> tasks = reminderService.getActiveInListOrder();
+        if (number < 1 || number > tasks.size()) {
+            sendMessage(chatId, String.format("No task #%d in /tasks.", number), buildTasksKeyboard(), null);
+            return;
+        }
+
+        Reminder task = tasks.get(number - 1);
+        reminderService.deleteById(task.getId());
+        sendMessage(chatId, String.format("✅ Task #%d completed: %s", number, esc(task.getText())), buildTasksKeyboard(), null);
     }
 
     private void handleRepeatCommand(String chatId, String text) {
@@ -722,14 +685,14 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
                 String taskText = text.substring(text.indexOf(parts[3]) + parts[3].length()).trim();
 
                 Reminder reminder = reminderService.createWeeklyReminder(taskText, day, time);
-                sendMessage(chatId, String.format("🔄 Weekly reminder set for <b>%s</b> at <b>%s</b>! <code>[%d]</code>",
-                        day, reminder.getRemindAt().format(TIME_FORMATTER), reminder.getId()), buildTasksKeyboard(), null);
+                sendMessage(chatId, String.format("🔄 Weekly reminder set for <b>%s</b> at <b>%s</b>!",
+                        day, reminder.getRemindAt().format(TIME_FORMATTER)), buildTasksKeyboard(), null);
             } else if ("daily".equals(frequency)) {
                 LocalTime time = LocalTime.parse(parts[2], TIME_FORMATTER);
                 String taskText = text.substring(text.indexOf(parts[2]) + parts[2].length()).trim();
                 Reminder reminder = reminderService.createDailyReminder(taskText, time);
-                sendMessage(chatId, String.format("🔄 Daily reminder set for <b>%s</b>! <code>[%d]</code>",
-                        reminder.getRemindAt().format(TIME_FORMATTER), reminder.getId()), buildTasksKeyboard(), null);
+                sendMessage(chatId, String.format("🔄 Daily reminder set for <b>%s</b>!",
+                        reminder.getRemindAt().format(TIME_FORMATTER)), buildTasksKeyboard(), null);
             } else if ("monthly".equals(frequency)) {
                 int day = Integer.parseInt(parts[2]);
                 LocalTime time = LocalTime.parse(parts[3], TIME_FORMATTER);
@@ -737,6 +700,8 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
                 Reminder reminder = reminderService.createMonthlyReminder(taskText, day, time);
                 sendMessage(chatId, String.format("🔄 Monthly reminder set for day <b>%d</b> at <b>%s</b>!",
                         day, reminder.getRemindAt().format(TIME_FORMATTER)), buildTasksKeyboard(), null);
+            } else {
+                throw new IllegalArgumentException("Unknown frequency: " + frequency);
             }
         } catch (Exception e) {
             sendMessage(chatId, "Format error. Examples:\n<code>/repeat weekly monday 10:00 Team meeting</code>\n<code>/repeat daily 09:00 Workout</code>\n<code>/repeat monthly 15 12:00 Rent</code>", buildTasksKeyboard(), null);

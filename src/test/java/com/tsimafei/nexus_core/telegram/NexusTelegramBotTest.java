@@ -77,7 +77,7 @@ class NexusTelegramBotTest {
 
     @Test
     void taskList_shouldEscapeTaskText() throws Exception {
-        when(reminderService.getAllActive()).thenReturn(List.of(reminder(1L, "<b>not bold</b> & co")));
+        when(reminderService.getActiveInListOrder()).thenReturn(List.of(reminder(1L, "<b>not bold</b> & co")));
 
         bot.consume(textUpdate("/tasks"));
 
@@ -135,6 +135,56 @@ class NexusTelegramBotTest {
         bot.consume(textUpdate("31.12.2099  23:59  Call  mom"));
 
         verify(reminderService).createOneTimeReminder("Call  mom", LocalDateTime.of(2099, 12, 31, 23, 59));
+    }
+
+    @Test
+    void taskList_shouldKeepLayout() throws Exception {
+        LocalDateTime at = LocalDateTime.of(2026, 12, 1, 9, 0);
+        when(reminderService.getActiveInListOrder()).thenReturn(List.of(
+                new Reminder("Milk", null, "NONE"),
+                new Reminder("Dentist", at, "NONE"),
+                new Reminder("Pills", at, "DAILY")));
+
+        bot.consume(textUpdate("/tasks"));
+
+        ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
+        verify(telegramClient).execute(sent.capture());
+        assertEquals("""
+                <b>Active Tasks &amp; Reminders</b>
+
+                📌 <b>Notes:</b>
+                • #1 Milk
+
+                ⏰ <b>Upcoming:</b>
+                • #2 Dentist — <b>01.12 09:00</b>
+
+                🔄 <b>Recurring:</b>
+                • #3 [DAILY] Pills — <b>01.12 09:00</b>""", sent.getValue().getText());
+    }
+
+    @Test
+    void doneCommand_shouldUseListNumberNotId() throws Exception {
+        when(reminderService.getActiveInListOrder())
+                .thenReturn(List.of(reminder(40L, "first"), reminder(17L, "second")));
+
+        bot.consume(textUpdate("/done 2"));
+
+        verify(reminderService).deleteById(17L);
+        ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
+        verify(telegramClient).execute(sent.capture());
+        assertEquals("✅ Task #2 completed: second", sent.getValue().getText());
+    }
+
+    @Test
+    void doneCommand_withUnknownNumber_shouldDeleteNothing() throws Exception {
+        when(reminderService.getActiveInListOrder()).thenReturn(List.of(reminder(40L, "first")));
+
+        bot.consume(textUpdate("/done 17"));
+
+        verify(reminderService, never()).deleteById(any());
+        ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
+        verify(telegramClient).execute(sent.capture());
+        assertEquals("No task #17 in /tasks.", sent.getValue().getText());
     }
 
     private static Update callbackUpdate(String data) {

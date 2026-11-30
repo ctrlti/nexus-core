@@ -11,6 +11,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -138,6 +139,21 @@ class ReminderServiceTest {
         assertEquals(next, done.getRemindAt());
         assertNull(done.getSnoozedUntil());
         assertNull(done.getNagIntervalMinutes());
+    }
+
+    @Test
+    void getActiveInListOrder_shouldPutNotesThenSoonestThenRecurring() {
+        LocalDateTime base = LocalDateTime.of(2026, 12, 1, 9, 0);
+        Reminder daily = new Reminder("daily", base, "DAILY");
+        Reminder later = new Reminder("later", base.plusDays(2), "NONE");
+        Reminder note = new Reminder("note", null, "NONE");
+        Reminder sooner = new Reminder("sooner", base.plusHours(1), "NONE");
+        // Repository returns newest first
+        when(reminderRepository.findByActiveTrueOrderByCreatedAtDesc()).thenReturn(List.of(daily, later, note, sooner));
+
+        List<String> texts = reminderService.getActiveInListOrder().stream().map(Reminder::getText).toList();
+
+        assertEquals(List.of("note", "sooner", "later", "daily"), texts);
     }
 
     @Test
