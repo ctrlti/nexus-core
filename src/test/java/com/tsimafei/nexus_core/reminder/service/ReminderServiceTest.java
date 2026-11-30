@@ -208,29 +208,6 @@ class ReminderServiceTest {
     }
 
     @Test
-    void finishSeries_shouldDeactivateAndLogFinished() {
-        Reminder daily = new Reminder("Pills", LocalDateTime.of(2026, 12, 2, 9, 0), "DAILY");
-        daily.setNagIntervalMinutes(10);
-        when(reminderRepository.findByIdAndUserId(4L, USER)).thenReturn(Optional.of(daily));
-
-        assertTrue(reminderService.finishSeries(USER, 4L));
-
-        assertFalse(daily.isActive());
-        assertNull(daily.getNagIntervalMinutes());
-        ArgumentCaptor<ReminderEvent> event = ArgumentCaptor.forClass(ReminderEvent.class);
-        verify(eventRepository).save(event.capture());
-        assertEquals(ReminderEvent.Type.FINISHED, event.getValue().getType());
-    }
-
-    @Test
-    void finishSeries_ofSomeoneElse_shouldDoNothing() {
-        when(reminderRepository.findByIdAndUserId(4L, USER)).thenReturn(Optional.empty());
-
-        assertFalse(reminderService.finishSeries(USER, 4L));
-        verify(eventRepository, never()).save(any());
-    }
-
-    @Test
     void monthlyOn31st_shouldReturnTo31stAfterShortMonths() {
         LocalDateTime jan31 = LocalDateTime.of(2027, 1, 31, 12, 0);
         Reminder rent = new Reminder("Rent", jan31, "MONTHLY");

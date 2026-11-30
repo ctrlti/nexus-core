@@ -215,23 +215,6 @@ public class ReminderService {
         });
     }
 
-    public Optional<Reminder> findActive(Long userId, Long id) {
-        return reminderRepository.findByIdAndUserId(id, userId).filter(Reminder::isActive);
-    }
-
-    // A recurring reminder completed for good, kept apart from a deletion in the history
-    @Transactional
-    public boolean finishSeries(Long userId, Long id) {
-        return reminderRepository.findByIdAndUserId(id, userId).filter(Reminder::isActive).map(r -> {
-            r.setActive(false);
-            r.setSnoozedUntil(null);
-            r.setNagIntervalMinutes(null);
-            reminderRepository.save(r);
-            log(r, ReminderEvent.Type.FINISHED, LocalDateTime.now(), null, null);
-            return true;
-        }).orElse(false);
-    }
-
     @Transactional
     public boolean deleteById(Long userId, Long id) {
         return reminderRepository.findByIdAndUserId(id, userId).map(r -> {
