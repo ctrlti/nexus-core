@@ -1,6 +1,8 @@
 package com.tsimafei.nexus_core.reminder.service;
 
 import com.tsimafei.nexus_core.reminder.domain.Reminder;
+import com.tsimafei.nexus_core.reminder.domain.ReminderEvent;
+import com.tsimafei.nexus_core.reminder.repository.ReminderEventRepository;
 import com.tsimafei.nexus_core.reminder.repository.ReminderRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -19,15 +21,26 @@ import java.time.temporal.TemporalAdjusters;
 public class ReminderService {
 
     private final ReminderRepository reminderRepository;
+    private final ReminderEventRepository eventRepository;
 
-    public ReminderService(ReminderRepository reminderRepository) {
+    public ReminderService(ReminderRepository reminderRepository, ReminderEventRepository eventRepository) {
         this.reminderRepository = reminderRepository;
+        this.eventRepository = eventRepository;
+    }
+
+    private Reminder create(Reminder reminder) {
+        Reminder saved = reminderRepository.save(reminder);
+        log(saved, ReminderEvent.Type.CREATED, LocalDateTime.now(), saved.getRemindAt(), null);
+        return saved;
+    }
+
+    private void log(Reminder reminder, ReminderEvent.Type type, LocalDateTime at, LocalDateTime targetAt, Integer minutes) {
+        eventRepository.save(new ReminderEvent(reminder.getId(), type, at).targetAt(targetAt).minutes(minutes));
     }
 
     @Transactional
     public Reminder createNote(String text) {
-        Reminder note = new Reminder(text, null, "NONE");
-        return reminderRepository.save(note);
+        return create(new Reminder(text, null, "NONE"));
     }
 
     @Transactional
@@ -37,7 +50,7 @@ public class ReminderService {
         if (remindAt.isBefore(LocalDateTime.now())) {
             remindAt = remindAt.plusDays(1);
         }
-        return reminderRepository.save(new Reminder(text, remindAt, "NONE"));
+        return create(new Reminder(text, remindAt, "NONE"));
     }
 
     @Transactional
@@ -46,7 +59,7 @@ public class ReminderService {
         if (remindAt.isBefore(LocalDateTime.now())) {
             remindAt = remindAt.plusDays(1);
         }
-        return reminderRepository.save(new Reminder(text, remindAt, "DAILY"));
+        return create(new Reminder(text, remindAt, "DAILY"));
     }
 
     @Transactional
@@ -66,7 +79,7 @@ public class ReminderService {
 
         Reminder reminder = new Reminder(text, remindAt, "MONTHLY");
         reminder.setRepeatDay(dayOfMonth);
-        return reminderRepository.save(reminder);
+        return create(reminder);
     }
 
     public List<Reminder> getAllActive() {
@@ -103,7 +116,7 @@ public class ReminderService {
 
     @Transactional
     public Reminder createOneTimeReminder(String text, LocalDateTime remindAt) {
-        return reminderRepository.save(new Reminder(text, remindAt, "NONE"));
+        return create(new Reminder(text, remindAt, "NONE"));
     }
 
     @Transactional
@@ -113,6 +126,8 @@ public class ReminderService {
 
     void processTriggeredReminder(Reminder reminder, LocalDateTime now) {
         boolean nag = reminder.getNagIntervalMinutes() != null && reminder.getNagIntervalMinutes() > 0;
+        boolean extraDue = reminder.getSnoozedUntil() != null && !reminder.getSnoozedUntil().isAfter(now);
+        log(reminder, ReminderEvent.Type.FIRED, now, extraDue ? reminder.getSnoozedUntil() : reminder.getRemindAt(), null);
 
         if (!reminder.isRecurring()) {
             // If nag mode is enabled, keep nagging every X minutes until done
@@ -164,6 +179,7 @@ public class ReminderService {
             }
             reminder.setActive(true);
             reminderRepository.save(reminder);
+            log(reminder, ReminderEvent.Type.NAG_ON, LocalDateTime.now(), null, minutes);
         });
     }
 
@@ -179,6 +195,7 @@ public class ReminderService {
             if (!reminder.isRecurring()) {
                 reminder.setActive(false);
             }
+            log(reminder, ReminderEvent.Type.DONE, LocalDateTime.now(), null, null);
             return reminderRepository.save(reminder);
         });
     }
@@ -188,6 +205,7 @@ public class ReminderService {
         return reminderRepository.findById(id).map(r -> {
             r.setActive(false);
             reminderRepository.save(r);
+            log(r, ReminderEvent.Type.REMOVED, LocalDateTime.now(), null, null);
             return true;
         }).orElse(false);
     }
@@ -204,7 +222,7 @@ public class ReminderService {
             remindAt = remindAt.plusWeeks(1);
         }
 
-        return reminderRepository.save(new Reminder(text, remindAt, "WEEKLY"));
+        return create(new Reminder(text, remindAt, "WEEKLY"));
     }
 
     @Transactional
@@ -217,6 +235,7 @@ public class ReminderService {
             }
             reminder.setActive(true);
             reminderRepository.save(reminder);
+            log(reminder, ReminderEvent.Type.SNOOZED, LocalDateTime.now(), newRemindAt, null);
         });
     }
 }

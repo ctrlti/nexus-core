@@ -1,6 +1,8 @@
 package com.tsimafei.nexus_core.reminder.service;
 
 import com.tsimafei.nexus_core.reminder.domain.Reminder;
+import com.tsimafei.nexus_core.reminder.domain.ReminderEvent;
+import com.tsimafei.nexus_core.reminder.repository.ReminderEventRepository;
 import com.tsimafei.nexus_core.reminder.repository.ReminderRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -24,11 +26,14 @@ class ReminderServiceTest {
     @Mock
     private ReminderRepository reminderRepository;
 
+    @Mock
+    private ReminderEventRepository eventRepository;
+
     private ReminderService reminderService;
 
     @BeforeEach
     void setUp() {
-        reminderService = new ReminderService(reminderRepository);
+        reminderService = new ReminderService(reminderRepository, eventRepository);
     }
 
     @Test
@@ -139,6 +144,50 @@ class ReminderServiceTest {
         assertEquals(next, done.getRemindAt());
         assertNull(done.getSnoozedUntil());
         assertNull(done.getNagIntervalMinutes());
+    }
+
+    @Test
+    void firedRecurring_shouldLogOccurrenceTime() {
+        LocalDateTime scheduled = LocalDateTime.of(2026, 8, 29, 9, 0);
+        Reminder reminder = new Reminder("Pills", scheduled, "DAILY");
+        reminder.setId(5L);
+
+        reminderService.processTriggeredReminder(reminder, scheduled.plusSeconds(20));
+
+        ArgumentCaptor<ReminderEvent> event = ArgumentCaptor.forClass(ReminderEvent.class);
+        verify(eventRepository).save(event.capture());
+        assertEquals(5L, event.getValue().getReminderId());
+        assertEquals(ReminderEvent.Type.FIRED, event.getValue().getType());
+        assertEquals(scheduled, event.getValue().getTargetAt());
+    }
+
+    @Test
+    void snoozedTrigger_shouldLogSnoozeTime() {
+        LocalDateTime scheduled = LocalDateTime.of(2026, 8, 30, 9, 0);
+        Reminder reminder = new Reminder("Pills", scheduled, "DAILY");
+        reminder.setSnoozedUntil(scheduled.minusHours(23));
+
+        reminderService.processTriggeredReminder(reminder, scheduled.minusHours(23));
+
+        ArgumentCaptor<ReminderEvent> event = ArgumentCaptor.forClass(ReminderEvent.class);
+        verify(eventRepository).save(event.capture());
+        assertEquals(scheduled.minusHours(23), event.getValue().getTargetAt());
+    }
+
+    @Test
+    void nagAndRemove_shouldBeLogged() {
+        Reminder reminder = new Reminder("Call", LocalDateTime.now(), "NONE");
+        reminder.setId(9L);
+        when(reminderRepository.findById(9L)).thenReturn(Optional.of(reminder));
+
+        reminderService.setNagMode(9L, 20);
+        reminderService.deleteById(9L);
+
+        ArgumentCaptor<ReminderEvent> events = ArgumentCaptor.forClass(ReminderEvent.class);
+        verify(eventRepository, times(2)).save(events.capture());
+        assertEquals(ReminderEvent.Type.NAG_ON, events.getAllValues().get(0).getType());
+        assertEquals(20, events.getAllValues().get(0).getMinutes());
+        assertEquals(ReminderEvent.Type.REMOVED, events.getAllValues().get(1).getType());
     }
 
     @Test
