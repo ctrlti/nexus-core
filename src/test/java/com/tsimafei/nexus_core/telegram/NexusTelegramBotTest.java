@@ -36,6 +36,7 @@ class NexusTelegramBotTest {
 
     private static final long CHAT_ID = 123456789L;
     private static final Long USER = 1L;
+    private static final int MENU_MESSAGE_ID = 42;
 
     private ReminderService reminderService;
     private UserService userService;
@@ -259,6 +260,69 @@ class NexusTelegramBotTest {
     }
 
     @Test
+    void startCommand_shouldShowFourButtonKeyboard() throws Exception {
+        bot.consume(textUpdate("/start"));
+
+        var keyboard = (org.telegram.telegrambots.meta.api.objects.replykeyboard.ReplyKeyboardMarkup) onlyMessage().getReplyMarkup();
+        assertEquals(List.of(List.of("📋 Tasks", "💰 Balance"), List.of("➕ New", "📜 History")),
+                keyboard.getKeyboard().stream().map(r -> r.stream().map(b -> b.getText()).toList()).toList());
+    }
+
+    @Test
+    void newButton_shouldOfferEverythingIncludingDaily() throws Exception {
+        bot.consume(textUpdate("➕ New"));
+
+        SendMessage sent = onlyMessage();
+        assertEquals("What do you want to add?", sent.getText());
+        var keyboard = (org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup) sent.getReplyMarkup();
+        assertEquals(List.of(
+                List.of("📌 Note", "⏰ Reminder"),
+                List.of("🔄 Daily", "🔄 Weekly", "🔄 Monthly"),
+                List.of("➖ Expense", "➕ Income", "🔁 Transfer")),
+                keyboard.getKeyboard().stream().map(r -> r.stream().map(b -> b.getText()).toList()).toList());
+    }
+
+    @Test
+    void dailyFromMenu_shouldEditMenuIntoPromptAndCreateReminder() throws Exception {
+        when(reminderService.createDailyReminder(any(), anyString(), any()))
+                .thenAnswer(inv -> new Reminder(inv.getArgument(1), LocalDateTime.of(2026, 12, 1, 8, 0), "DAILY"));
+
+        bot.consume(callbackUpdate("NEW_DAILY"));
+        bot.consume(textUpdate("8:00 Vitamins and water"));
+
+        ArgumentCaptor<org.telegram.telegrambots.meta.api.methods.updatingmessages.EditMessageText> edit =
+                ArgumentCaptor.forClass(org.telegram.telegrambots.meta.api.methods.updatingmessages.EditMessageText.class);
+        verify(telegramClient).execute(edit.capture());
+        assertEquals(MENU_MESSAGE_ID, edit.getValue().getMessageId());
+        assertTrue(edit.getValue().getText().startsWith("Format: <code>[HH:mm] [Text]</code>"));
+        verify(reminderService).createDailyReminder(USER, "Vitamins and water", java.time.LocalTime.of(8, 0));
+    }
+
+    @Test
+    void dailyWithoutText_shouldBeRejected() {
+        bot.consume(callbackUpdate("NEW_DAILY"));
+        bot.consume(textUpdate("8:00"));
+
+        verify(reminderService, never()).createDailyReminder(any(), anyString(), any());
+    }
+
+    @Test
+    void balance_shouldOfferIncomeExpenseAndTransfer() throws Exception {
+        bot.consume(textUpdate("💰 Balance"));
+
+        var keyboard = (org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup) onlyMessage().getReplyMarkup();
+        assertEquals(List.of("ADD_INCOME", "ADD_EXPENSE", "START_TRANSFER"),
+                keyboard.getKeyboard().get(0).stream().map(b -> b.getCallbackData()).toList());
+    }
+
+    @Test
+    void oldKeyboardLabels_shouldStillWork() throws Exception {
+        bot.consume(textUpdate("📝 Tasks & Notes"));
+
+        assertEquals("No active tasks or reminders.", onlyMessage().getText());
+    }
+
+    @Test
     void buttonPress_shouldBeAnswered() throws Exception {
         bot.consume(callbackUpdate("CANCEL_TASK_PICK"));
 
@@ -397,6 +461,7 @@ class NexusTelegramBotTest {
     private static Update callbackUpdate(long chatId, String data) {
         Message message = new Message();
         message.setChat(Chat.builder().id(chatId).type("private").build());
+        message.setMessageId(MENU_MESSAGE_ID);
 
         CallbackQuery query = new CallbackQuery();
         query.setId("cb-1");

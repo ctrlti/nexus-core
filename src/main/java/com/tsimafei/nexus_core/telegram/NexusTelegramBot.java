@@ -12,6 +12,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.telegram.telegrambots.client.okhttp.OkHttpTelegramClient;
@@ -19,7 +21,10 @@ import org.telegram.telegrambots.longpolling.interfaces.LongPollingUpdateConsume
 import org.telegram.telegrambots.longpolling.starter.SpringLongPollingBot;
 import org.telegram.telegrambots.longpolling.util.LongPollingSingleThreadUpdateConsumer;
 import org.telegram.telegrambots.meta.api.methods.AnswerCallbackQuery;
+import org.telegram.telegrambots.meta.api.methods.commands.SetMyCommands;
+import org.telegram.telegrambots.meta.api.objects.commands.BotCommand;
 import org.telegram.telegrambots.meta.api.methods.send.SendMessage;
+import org.telegram.telegrambots.meta.api.methods.updatingmessages.EditMessageText;
 import org.telegram.telegrambots.meta.api.objects.CallbackQuery;
 import org.telegram.telegrambots.meta.api.objects.Update;
 import org.telegram.telegrambots.meta.api.objects.message.Message;
@@ -51,12 +56,24 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
     private static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern("dd.MM HH:mm");
     private static final DateTimeFormatter TIME_FORMATTER = DateTimeFormatter.ofPattern("HH:mm");
 
-    // Reply keyboard labels, see build*Keyboard()
+    private static final String BTN_TASKS = "📋 Tasks";
+    private static final String BTN_BALANCE = "💰 Balance";
+    private static final String BTN_NEW = "➕ New";
+    private static final String BTN_HISTORY = "📜 History";
+
+    // Reply keyboard labels: the current ones and those of the old keyboards still shown in chats
     private static final Set<String> MENU_BUTTONS = Set.of(
+            BTN_TASKS, BTN_BALANCE, BTN_NEW, BTN_HISTORY,
             "💰 Finance", "📝 Tasks & Notes", "⬅️ Main Menu",
-            "📊 Balance", "📜 History", "➕ Add Income", "➖ Add Expense",
+            "📊 Balance", "➕ Add Income", "➖ Add Expense",
             "📋 List Tasks", "📌 Add Note",
             "⏰ One-time Reminder", "🔄 Weekly Reminder", "🔄 Monthly Reminder");
+
+    private static final String NOTE_PROMPT = "Enter your note text:";
+    private static final String REMINDER_PROMPT = "Format:\n<code>[HH:mm] [Text]</code> (today/tomorrow)\n<code>[dd.MM] [HH:mm] [Text]</code> (specific date)\n\nExamples:\n<code>19:30 Call doctor</code>\n<code>25.08 14:00 Visit dentist</code>";
+    private static final String DAILY_PROMPT = "Format: <code>[HH:mm] [Text]</code>\nExample: <code>08:00 Vitamins</code>";
+    private static final String WEEKLY_PROMPT = "Format: <code>[Day] [HH:mm] [Text]</code>\nExample: <code>monday 10:00 Team sync</code>";
+    private static final String MONTHLY_PROMPT = "Format: <code>[Day] [HH:mm] [Text]</code>\nExample: <code>15 12:00 Pay rent</code>";
 
     private final TelegramClient telegramClient;
     private final FinanceService financeService;
@@ -102,6 +119,27 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
     private boolean isAdmin() {
         BotUser user = currentUser.get();
         return user != null && user.isAdmin();
+    }
+
+    @Value("${nexus.telegram.register-commands:true}")
+    private boolean registerCommands;
+
+    // The "/" menu next to the input field
+    @EventListener(ApplicationReadyEvent.class)
+    public void registerCommands() {
+        if (!registerCommands) {
+            return;
+        }
+        try {
+            telegramClient.execute(SetMyCommands.builder().commands(List.of(
+                    new BotCommand("start", "Main menu"),
+                    new BotCommand("tasks", "Tasks and reminders"),
+                    new BotCommand("balance", "Accounts and balance"),
+                    new BotCommand("new", "Add a task, reminder or transaction"),
+                    new BotCommand("history", "History"))).build());
+        } catch (TelegramApiException e) {
+            log.warn("Failed to register bot commands", e);
+        }
     }
 
     @Override
@@ -210,7 +248,7 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
         BotUser user = changed.get();
         String userChat = user.getTelegramId().toString();
         if (approve) {
-            sendMessage(userChat, "✅ Access granted!", buildMainMenuKeyboard(), null);
+            sendMessage(userChat, "✅ Access granted!", mainKeyboard(), null);
             sendMessage(chatId, "✅ Approved: " + describe(user), null, null);
         } else {
             sendMessage(userChat, "Access denied.", null, null);
@@ -267,47 +305,29 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
     private void handleCommand(String chatId, String text) {
         switch (text) {
             case "/start", "/help", "⬅️ Main Menu" ->
-                    sendMessage(chatId, "Select category:", buildMainMenuKeyboard(), null);
-
-            // --- FINANCE NAVIGATION ---
-            case "💰 Finance" ->
-                    sendMessage(chatId, "<b>Finance Menu</b>", buildFinanceKeyboard(), null);
-            case "📊 Balance", "/balance" ->
-                    sendBalance(chatId);
-            case "📜 History", "/history" ->
-                    sendHistory(chatId);
-            case "➕ Add Income" ->
-                    showAccountSelection(chatId, "INCOME");
-            case "➖ Add Expense" ->
-                    showAccountSelection(chatId, "EXPENSE");
-
-            // --- TASKS NAVIGATION ---
-            case "📝 Tasks & Notes" ->
-                    sendMessage(chatId, "<b>Tasks &amp; Notes Menu</b>", buildTasksKeyboard(), null);
-            case "📋 List Tasks", "/tasks" ->
+                    sendMessage(chatId, "Choose an action below.", mainKeyboard(), null);
+            case BTN_TASKS, "/tasks", "📋 List Tasks", "📝 Tasks & Notes" ->
                     sendActiveTasks(chatId);
-            case "📌 Add Note" -> {
-                userStates.put(chatId, "NOTE");
-                sendMessage(chatId, "Enter your note text:", null, null);
-            }
-            case "⏰ One-time Reminder" -> {
-                userStates.put(chatId, "REMINDER");
-                sendMessage(chatId, "Format:\n<code>[HH:mm] [Text]</code> (today/tomorrow)\n<code>[dd.MM] [HH:mm] [Text]</code> (specific date)\n\nExamples:\n<code>19:30 Call doctor</code>\n<code>25.08 14:00 Visit dentist</code>", null, null);
-            }
-            case "🔄 Weekly Reminder" -> {
-                userStates.put(chatId, "WEEKLY_REMINDER");
-                sendMessage(chatId, "Format: <code>[Day] [HH:mm] [Text]</code>\nExample: <code>monday 10:00 Team sync</code>", null, null);
-            }
-            case "🔄 Monthly Reminder" -> {
-                userStates.put(chatId, "MONTHLY_REMINDER");
-                sendMessage(chatId, "Format: <code>[Day] [HH:mm] [Text]</code>\nExample: <code>15 12:00 Pay rent</code>", null, null);
-            }
+            case BTN_BALANCE, "/balance", "📊 Balance", "💰 Finance" ->
+                    sendBalance(chatId);
+            case BTN_HISTORY, "/history" ->
+                    sendHistory(chatId);
+            case BTN_NEW, "/new" ->
+                    sendNewMenu(chatId);
+
+            // Buttons of the old keyboards
+            case "➕ Add Income" -> showAccountSelection(chatId, "INCOME", null);
+            case "➖ Add Expense" -> showAccountSelection(chatId, "EXPENSE", null);
+            case "📌 Add Note" -> startInput(chatId, null, "NOTE", NOTE_PROMPT);
+            case "⏰ One-time Reminder" -> startInput(chatId, null, "REMINDER", REMINDER_PROMPT);
+            case "🔄 Weekly Reminder" -> startInput(chatId, null, "WEEKLY_REMINDER", WEEKLY_PROMPT);
+            case "🔄 Monthly Reminder" -> startInput(chatId, null, "MONTHLY_REMINDER", MONTHLY_PROMPT);
 
             case "/users" -> {
                 if (isAdmin()) {
                     sendUsers(chatId);
                 } else {
-                    sendMessage(chatId, "Use buttons below to navigate.", buildMainMenuKeyboard(), null);
+                    sendMessage(chatId, "Use buttons below to navigate.", mainKeyboard(), null);
                 }
             }
 
@@ -320,8 +340,37 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
                     handleDeleteReminder(chatId, text);
 
             default ->
-                    sendMessage(chatId, "Use buttons below to navigate.", buildMainMenuKeyboard(), null);
+                    sendMessage(chatId, "Use buttons below to navigate.", mainKeyboard(), null);
         }
+    }
+
+    private void sendNewMenu(String chatId) {
+        sendMessage(chatId, "What do you want to add?", null, InlineKeyboardMarkup.builder().keyboard(List.of(
+                row(button("📌 Note", "NEW_NOTE"), button("⏰ Reminder", "NEW_REMINDER")),
+                row(button("🔄 Daily", "NEW_DAILY"), button("🔄 Weekly", "NEW_WEEKLY"), button("🔄 Monthly", "NEW_MONTHLY")),
+                row(button("➖ Expense", "NEW_EXPENSE"), button("➕ Income", "NEW_INCOME"), button("🔁 Transfer", "NEW_TRANSFER"))
+        )).build());
+    }
+
+    // The menu message turns into the prompt or the account choice
+    private void handleNewChoice(String chatId, Integer messageId, String choice) {
+        switch (choice) {
+            case "NEW_NOTE" -> startInput(chatId, messageId, "NOTE", NOTE_PROMPT);
+            case "NEW_REMINDER" -> startInput(chatId, messageId, "REMINDER", REMINDER_PROMPT);
+            case "NEW_DAILY" -> startInput(chatId, messageId, "DAILY_REMINDER", DAILY_PROMPT);
+            case "NEW_WEEKLY" -> startInput(chatId, messageId, "WEEKLY_REMINDER", WEEKLY_PROMPT);
+            case "NEW_MONTHLY" -> startInput(chatId, messageId, "MONTHLY_REMINDER", MONTHLY_PROMPT);
+            case "NEW_EXPENSE" -> showAccountSelection(chatId, "EXPENSE", messageId);
+            case "NEW_INCOME" -> showAccountSelection(chatId, "INCOME", messageId);
+            case "NEW_TRANSFER" -> showTransferSourceSelection(chatId, messageId);
+            default -> log.warn("Unknown menu choice {}", choice);
+        }
+    }
+
+    private void startInput(String chatId, Integer editMessageId, String state, String prompt) {
+        clearPendingInput(chatId);
+        userStates.put(chatId, state);
+        show(chatId, editMessageId, prompt, null);
     }
 
     // Stops the loading spinner on the pressed button
@@ -335,7 +384,18 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
 
     private void handleCallbackQuery(CallbackQuery query) {
         String chatId = query.getMessage().getChatId().toString();
+        Integer messageId = query.getMessage().getMessageId();
         String data = query.getData();
+
+        if (data.startsWith("NEW_")) {
+            handleNewChoice(chatId, messageId, data);
+            return;
+        }
+        if ("ADD_INCOME".equals(data) || "ADD_EXPENSE".equals(data)) {
+            // From the balance screen: keep the balance, ask in a new message
+            showAccountSelection(chatId, data.substring(4), null);
+            return;
+        }
 
         if (data.startsWith("APPROVE_") || data.startsWith("REJECT_")) {
             handleApproval(chatId, data);
@@ -346,24 +406,24 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
             String accountName = data.replace("ACC_INC_", "");
             selectedAccounts.put(chatId, accountName);
             userStates.put(chatId, "AMOUNT_INCOME");
-            sendMessage(chatId, String.format("Account: <b>%s</b>\nEnter amount and comment:\nExample: <code>100 Salary</code>", esc(accountName)), null, null);
+            show(chatId, messageId, String.format("Account: <b>%s</b>\nEnter amount and comment:\nExample: <code>100 Salary</code>", esc(accountName)), null);
         } else if (data.startsWith("ACC_EXP_")) {
             String accountName = data.replace("ACC_EXP_", "");
             selectedAccounts.put(chatId, accountName);
             userStates.put(chatId, "AMOUNT_EXPENSE");
-            sendMessage(chatId, String.format("Account: <b>%s</b>\nEnter amount and comment:\nExample: <code>25 Coffee and lunch</code>", esc(accountName)), null, null);
+            show(chatId, messageId, String.format("Account: <b>%s</b>\nEnter amount and comment:\nExample: <code>25 Coffee and lunch</code>", esc(accountName)), null);
         } else if ("START_TRANSFER".equals(data)) {
-            showTransferSourceSelection(chatId);
+            showTransferSourceSelection(chatId, null);
         } else if (data.startsWith("TR_SRC_")) {
             String sourceAccount = data.replace("TR_SRC_", "");
             selectedAccounts.put(chatId, sourceAccount);
-            showTransferTargetSelection(chatId, sourceAccount);
+            showTransferTargetSelection(chatId, sourceAccount, messageId);
         } else if (data.startsWith("TR_TGT_")) {
             String targetAccount = data.replace("TR_TGT_", "");
             targetTransferAccounts.put(chatId, targetAccount);
             userStates.put(chatId, "TRANSFER_AMOUNT");
-            sendMessage(chatId, String.format("Transfer from <b>%s</b> to <b>%s</b>.\nEnter amount and optional note:\nExample: <code>100</code> or <code>100 ATM withdrawal</code>",
-                    esc(selectedAccounts.get(chatId)), esc(targetAccount)), null, null);
+            show(chatId, messageId, String.format("Transfer from <b>%s</b> to <b>%s</b>.\nEnter amount and optional note:\nExample: <code>100</code> or <code>100 ATM withdrawal</code>",
+                    esc(selectedAccounts.get(chatId)), esc(targetAccount)), null);
         } else if ("SHOW_TASKS_TO_COMPLETE".equals(data)) {
             // Show task numbers to pick for completion
             showCompleteTaskSelection(chatId);
@@ -410,7 +470,7 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
         try {
             if ("NOTE".equals(state)) {
                 reminderService.createNote(userId(), text);
-                sendMessage(chatId, "📌 Note saved!", buildTasksKeyboard(), null);
+                sendMessage(chatId, "📌 Note saved!", mainKeyboard(), null);
             } else if ("REMINDER".equals(state)) {
                 // "[dd.MM[.yyyy]] HH:mm text": the date part is optional
                 String firstToken = text.trim().split("\\s+", 2)[0];
@@ -425,7 +485,16 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
 
                 Reminder reminder = reminderService.createOneTimeReminder(userId(), task, remindAt);
                 sendMessage(chatId, String.format("⏰ Reminder set for <b>%s</b>!",
-                        reminder.getRemindAt().format(DATE_FORMATTER)), buildTasksKeyboard(), null);
+                        reminder.getRemindAt().format(DATE_FORMATTER)), mainKeyboard(), null);
+            } else if ("DAILY_REMINDER".equals(state)) {
+                String[] parts = text.trim().split("\\s+", 2);
+                LocalTime time = ReminderTimeParser.parseTime(parts[0]);
+                if (parts.length < 2 || parts[1].isBlank()) {
+                    throw new IllegalArgumentException("Reminder text is missing");
+                }
+                Reminder reminder = reminderService.createDailyReminder(userId(), parts[1].trim(), time);
+                sendMessage(chatId, String.format("🔄 Daily reminder set for <b>%s</b>!",
+                        reminder.getRemindAt().format(TIME_FORMATTER)), mainKeyboard(), null);
             } else if ("MONTHLY_REMINDER".equals(state)) {
                 String[] parts = text.split(" ", 3);
                 int day = Integer.parseInt(parts[0]);
@@ -433,7 +502,7 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
                 String task = parts[2];
                 Reminder reminder = reminderService.createMonthlyReminder(userId(), task, day, time);
                 sendMessage(chatId, String.format("🔄 Monthly task set for day <b>%d</b> at <b>%s</b>!",
-                        day, reminder.getRemindAt().format(TIME_FORMATTER)), buildTasksKeyboard(), null);
+                        day, reminder.getRemindAt().format(TIME_FORMATTER)), mainKeyboard(), null);
             } else if ("WEEKLY_REMINDER".equals(state)) {
                 String[] parts = text.split(" ", 3);
                 java.time.DayOfWeek day = ReminderTimeParser.parseDayOfWeek(parts[0]).orElseThrow();
@@ -441,7 +510,7 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
                 String task = parts[2];
                 Reminder reminder = reminderService.createWeeklyReminder(userId(), task, day, time);
                 sendMessage(chatId, String.format("🔄 Weekly reminder set for <b>%s</b> at <b>%s</b>!",
-                        day, reminder.getRemindAt().format(TIME_FORMATTER)), buildTasksKeyboard(), null);
+                        day, reminder.getRemindAt().format(TIME_FORMATTER)), mainKeyboard(), null);
             } else if ("AMOUNT_INCOME".equals(state) || "AMOUNT_EXPENSE".equals(state)) {
                 String accountName = selectedAccounts.remove(chatId);
                 String type = "AMOUNT_INCOME".equals(state) ? "INCOME" : "EXPENSE";
@@ -452,7 +521,7 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
 
                 financeService.addTransaction(userId(), accountName, amount, type, comment);
                 String sign = "INCOME".equals(type) ? "➕" : "➖";
-                sendMessage(chatId, String.format("%s <b>%.2f</b> recorded on <b>%s</b>!", sign, amount, esc(accountName)), buildFinanceKeyboard(), null);
+                sendMessage(chatId, String.format("%s <b>%.2f</b> recorded on <b>%s</b>!", sign, amount, esc(accountName)), mainKeyboard(), null);
             } else if ("TRANSFER_AMOUNT".equals(state)) {
                 String from = selectedAccounts.remove(chatId);
                 String to = targetTransferAccounts.remove(chatId);
@@ -469,7 +538,7 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
                     throw new IllegalArgumentException("Interval must be positive");
                 }
                 reminderService.setNagMode(userId(), taskId, minutes);
-                sendMessage(chatId, String.format("🔁 Nag mode enabled! Bot will remind every <b>%d</b> minutes until marked done.", minutes), buildTasksKeyboard(), null);
+                sendMessage(chatId, String.format("🔁 Nag mode enabled! Bot will remind every <b>%d</b> minutes until marked done.", minutes), mainKeyboard(), null);
             } else if ("CUSTOM_SNOOZE".equals(state)) {
                 Long taskId = pendingSnoozeTasks.remove(chatId);
                 String trimmed = text.trim();
@@ -496,16 +565,16 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
             }
 
         } catch (ReminderTimeParser.PastTimeException e) {
-            sendMessage(chatId, "⚠️ This time has already passed. Operation canceled.", buildMainMenuKeyboard(), null);
+            sendMessage(chatId, "⚠️ This time has already passed. Operation canceled.", mainKeyboard(), null);
         } catch (Exception e) {
-            sendMessage(chatId, "⚠️ Invalid format. Operation canceled.", buildMainMenuKeyboard(), null);
+            sendMessage(chatId, "⚠️ Invalid format. Operation canceled.", mainKeyboard(), null);
         }
     }
 
-    private void showAccountSelection(String chatId, String operationType) {
+    private void showAccountSelection(String chatId, String operationType, Integer editMessageId) {
         List<Account> accounts = financeService.getAllAccounts(userId());
         if (accounts.isEmpty()) {
-            sendMessage(chatId, "No accounts found.", buildFinanceKeyboard(), null);
+            sendMessage(chatId, "No accounts found.", mainKeyboard(), null);
             return;
         }
 
@@ -523,10 +592,10 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
         }
 
         InlineKeyboardMarkup markup = InlineKeyboardMarkup.builder().keyboard(rows).build();
-        sendMessage(chatId, "Select account for <b>" + operationType + "</b>:", null, markup);
+        show(chatId, editMessageId, "Select account for <b>" + operationType + "</b>:", markup);
     }
 
-    private void showTransferSourceSelection(String chatId) {
+    private void showTransferSourceSelection(String chatId, Integer editMessageId) {
         List<Account> accounts = financeService.getAllAccounts(userId());
         List<InlineKeyboardRow> rows = new ArrayList<>();
 
@@ -541,17 +610,17 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
         }
 
         InlineKeyboardMarkup markup = InlineKeyboardMarkup.builder().keyboard(rows).build();
-        sendMessage(chatId, "Select source account <b>(FROM)</b>:", null, markup);
+        show(chatId, editMessageId, "Select source account <b>(FROM)</b>:", markup);
     }
 
-    private void showTransferTargetSelection(String chatId, String sourceAccountName) {
+    private void showTransferTargetSelection(String chatId, String sourceAccountName, Integer editMessageId) {
         Account source = financeService.getAllAccounts(userId()).stream()
                 .filter(a -> a.getName().equalsIgnoreCase(sourceAccountName))
                 .findFirst()
                 .orElse(null);
 
         if (source == null) {
-            sendMessage(chatId, "⚠️ Source account not found.", buildFinanceKeyboard(), null);
+            sendMessage(chatId, "⚠️ Source account not found.", mainKeyboard(), null);
             return;
         }
 
@@ -561,7 +630,7 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
                 .toList();
 
         if (targetAccounts.isEmpty()) {
-            sendMessage(chatId, "⚠️ No other accounts found with currency <b>" + esc(source.getCurrency()) + "</b>.", buildFinanceKeyboard(), null);
+            sendMessage(chatId, "⚠️ No other accounts found with currency <b>" + esc(source.getCurrency()) + "</b>.", mainKeyboard(), null);
             return;
         }
 
@@ -577,7 +646,7 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
         }
 
         InlineKeyboardMarkup markup = InlineKeyboardMarkup.builder().keyboard(rows).build();
-        sendMessage(chatId, String.format("Selected FROM: <b>%s</b>\nSelect target account <b>(TO)</b>:", esc(source.getName())), null, markup);
+        show(chatId, editMessageId, String.format("Selected FROM: <b>%s</b>\nSelect target account <b>(TO)</b>:", esc(source.getName())), markup);
     }
 
     private void sendBalance(String chatId) {
@@ -592,15 +661,9 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
 
         sb.append(String.format("\n<b>Total in PLN:</b> ~%.2f PLN", totalPln));
 
-        InlineKeyboardButton transferBtn = InlineKeyboardButton.builder()
-                .text("🔄 Transfer between accounts")
-                .callbackData("START_TRANSFER")
-                .build();
-        InlineKeyboardRow row = new InlineKeyboardRow();
-        row.add(transferBtn);
-        InlineKeyboardMarkup markup = InlineKeyboardMarkup.builder().keyboard(List.of(row)).build();
-
-        // Pass null for ReplyKeyboard so InlineKeyboard is rendered attached to the message
+        InlineKeyboardMarkup markup = InlineKeyboardMarkup.builder().keyboard(List.of(
+                row(button("➕ Income", "ADD_INCOME"), button("➖ Expense", "ADD_EXPENSE"), button("🔁 Transfer", "START_TRANSFER"))
+        )).build();
         sendMessage(chatId, sb.toString(), null, markup);
     }
 
@@ -608,7 +671,7 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
         List<Transaction> transactions = financeService.getRecentTransactions(userId());
 
         if (transactions.isEmpty()) {
-            sendMessage(chatId, "No transactions found yet.", buildFinanceKeyboard(), null);
+            sendMessage(chatId, "No transactions found yet.", mainKeyboard(), null);
             return;
         }
 
@@ -628,13 +691,13 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
                     tx.getType()));
         }
 
-        sendMessage(chatId, sb.toString(), buildFinanceKeyboard(), null);
+        sendMessage(chatId, sb.toString(), mainKeyboard(), null);
     }
 
     private void sendActiveTasks(String chatId) {
         List<Reminder> tasks = reminderService.getActiveInListOrder(userId());
         if (tasks.isEmpty()) {
-            sendMessage(chatId, "No active tasks or reminders.", buildTasksKeyboard(), null);
+            sendMessage(chatId, "No active tasks or reminders.", mainKeyboard(), null);
             return;
         }
 
@@ -679,7 +742,7 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
     private void showCompleteTaskSelection(String chatId) {
         List<Reminder> orderedTasks = reminderService.getActiveInListOrder(userId());
         if (orderedTasks.isEmpty()) {
-            sendMessage(chatId, "No active tasks to complete.", buildTasksKeyboard(), null);
+            sendMessage(chatId, "No active tasks to complete.", mainKeyboard(), null);
             return;
         }
 
@@ -734,7 +797,7 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
             }
 
             if (amountIdx == -1) {
-                sendMessage(chatId, "⚠️ Invalid amount format. Example: <code>/transfer USD Cash -&gt; USD Card 10</code>", buildFinanceKeyboard(), null);
+                sendMessage(chatId, "⚠️ Invalid amount format. Example: <code>/transfer USD Cash -&gt; USD Card 10</code>", mainKeyboard(), null);
                 return;
             }
 
@@ -783,15 +846,15 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
             }
         }
 
-        sendMessage(chatId, "⚠️ Format error. Examples:\n<code>/transfer USD Cash -&gt; USD Card 10</code>\n<code>/transfer USD Cash USD Card 10</code>", buildFinanceKeyboard(), null);
+        sendMessage(chatId, "⚠️ Format error. Examples:\n<code>/transfer USD Cash -&gt; USD Card 10</code>\n<code>/transfer USD Cash USD Card 10</code>", mainKeyboard(), null);
     }
 
     private void executeTransfer(String chatId, String from, String to, BigDecimal amount, String note) {
         try {
             financeService.transfer(userId(), from, to, amount, note);
-            sendMessage(chatId, String.format("🔄 Transferred <b>%.2f</b> from <b>%s</b> to <b>%s</b>.", amount, esc(from), esc(to)), buildFinanceKeyboard(), null);
+            sendMessage(chatId, String.format("🔄 Transferred <b>%.2f</b> from <b>%s</b> to <b>%s</b>.", amount, esc(from), esc(to)), mainKeyboard(), null);
         } catch (IllegalArgumentException ex) {
-            sendMessage(chatId, "⚠️ " + esc(ex.getMessage()), buildFinanceKeyboard(), null);
+            sendMessage(chatId, "⚠️ " + esc(ex.getMessage()), mainKeyboard(), null);
         }
     }
 
@@ -800,20 +863,20 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
         try {
             number = Integer.parseInt(text.trim().split("\\s+")[1]);
         } catch (Exception e) {
-            sendMessage(chatId, "Usage: <code>/done N</code> or <code>/delete N</code>, N is the number in /tasks", buildTasksKeyboard(), null);
+            sendMessage(chatId, "Usage: <code>/done N</code> or <code>/delete N</code>, N is the number in /tasks", mainKeyboard(), null);
             return;
         }
 
         // N is the number shown in the task list, not the database id
         List<Reminder> tasks = reminderService.getActiveInListOrder(userId());
         if (number < 1 || number > tasks.size()) {
-            sendMessage(chatId, String.format("No task #%d in /tasks.", number), buildTasksKeyboard(), null);
+            sendMessage(chatId, String.format("No task #%d in /tasks.", number), mainKeyboard(), null);
             return;
         }
 
         Reminder task = tasks.get(number - 1);
         reminderService.deleteById(userId(), task.getId());
-        sendMessage(chatId, String.format("✅ Task #%d completed: %s", number, esc(task.getText())), buildTasksKeyboard(), null);
+        sendMessage(chatId, String.format("✅ Task #%d completed: %s", number, esc(task.getText())), mainKeyboard(), null);
     }
 
     private void handleRepeatCommand(String chatId, String text) {
@@ -828,25 +891,25 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
 
                 Reminder reminder = reminderService.createWeeklyReminder(userId(), taskText, day, time);
                 sendMessage(chatId, String.format("🔄 Weekly reminder set for <b>%s</b> at <b>%s</b>!",
-                        day, reminder.getRemindAt().format(TIME_FORMATTER)), buildTasksKeyboard(), null);
+                        day, reminder.getRemindAt().format(TIME_FORMATTER)), mainKeyboard(), null);
             } else if ("daily".equals(frequency)) {
                 LocalTime time = ReminderTimeParser.parseTime(parts[2]);
                 String taskText = text.substring(text.indexOf(parts[2]) + parts[2].length()).trim();
                 Reminder reminder = reminderService.createDailyReminder(userId(), taskText, time);
                 sendMessage(chatId, String.format("🔄 Daily reminder set for <b>%s</b>!",
-                        reminder.getRemindAt().format(TIME_FORMATTER)), buildTasksKeyboard(), null);
+                        reminder.getRemindAt().format(TIME_FORMATTER)), mainKeyboard(), null);
             } else if ("monthly".equals(frequency)) {
                 int day = Integer.parseInt(parts[2]);
                 LocalTime time = ReminderTimeParser.parseTime(parts[3]);
                 String taskText = text.substring(text.indexOf(parts[3]) + parts[3].length()).trim();
                 Reminder reminder = reminderService.createMonthlyReminder(userId(), taskText, day, time);
                 sendMessage(chatId, String.format("🔄 Monthly reminder set for day <b>%d</b> at <b>%s</b>!",
-                        day, reminder.getRemindAt().format(TIME_FORMATTER)), buildTasksKeyboard(), null);
+                        day, reminder.getRemindAt().format(TIME_FORMATTER)), mainKeyboard(), null);
             } else {
                 throw new IllegalArgumentException("Unknown frequency: " + frequency);
             }
         } catch (Exception e) {
-            sendMessage(chatId, "Format error. Examples:\n<code>/repeat weekly monday 10:00 Team meeting</code>\n<code>/repeat daily 09:00 Workout</code>\n<code>/repeat monthly 15 12:00 Rent</code>", buildTasksKeyboard(), null);
+            sendMessage(chatId, "Format error. Examples:\n<code>/repeat weekly monday 10:00 Team meeting</code>\n<code>/repeat daily 09:00 Workout</code>\n<code>/repeat monthly 15 12:00 Rent</code>", mainKeyboard(), null);
         }
     }
 
@@ -947,65 +1010,49 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
         return InlineKeyboardMarkup.builder().keyboard(rows).build();
     }
 
-    private ReplyKeyboardMarkup buildMainMenuKeyboard() {
+    // Always visible under the input field; everything else lives in inline buttons
+    private ReplyKeyboardMarkup mainKeyboard() {
         KeyboardRow row1 = new KeyboardRow();
-        row1.add("💰 Finance");
-        row1.add("📝 Tasks & Notes");
+        row1.add(BTN_TASKS);
+        row1.add(BTN_BALANCE);
 
-        List<KeyboardRow> keyboard = new ArrayList<>();
-        keyboard.add(row1);
+        KeyboardRow row2 = new KeyboardRow();
+        row2.add(BTN_NEW);
+        row2.add(BTN_HISTORY);
 
         return ReplyKeyboardMarkup.builder()
-                .keyboard(keyboard)
+                .keyboard(List.of(row1, row2))
                 .resizeKeyboard(true)
                 .build();
     }
 
-    private ReplyKeyboardMarkup buildFinanceKeyboard() {
-        KeyboardRow row1 = new KeyboardRow();
-        row1.add("📊 Balance");
-        row1.add("📜 History");
-
-        KeyboardRow row2 = new KeyboardRow();
-        row2.add("➕ Add Income");
-        row2.add("➖ Add Expense");
-
-        KeyboardRow row3 = new KeyboardRow();
-        row3.add("⬅️ Main Menu");
-
-        List<KeyboardRow> keyboard = new ArrayList<>();
-        keyboard.add(row1);
-        keyboard.add(row2);
-        keyboard.add(row3);
-
-        return ReplyKeyboardMarkup.builder()
-                .keyboard(keyboard)
-                .resizeKeyboard(true)
-                .build();
+    private static InlineKeyboardButton button(String text, String data) {
+        return InlineKeyboardButton.builder().text(text).callbackData(data).build();
     }
 
-    private ReplyKeyboardMarkup buildTasksKeyboard() {
-        KeyboardRow row1 = new KeyboardRow();
-        row1.add("📋 List Tasks");
-        row1.add("📌 Add Note");
+    private static InlineKeyboardRow row(InlineKeyboardButton... buttons) {
+        InlineKeyboardRow row = new InlineKeyboardRow();
+        row.addAll(List.of(buttons));
+        return row;
+    }
 
-        KeyboardRow row2 = new KeyboardRow();
-        row2.add("⏰ One-time Reminder");
-        row2.add("🔄 Weekly Reminder");
-        row2.add("🔄 Monthly Reminder");
-
-        KeyboardRow row3 = new KeyboardRow();
-        row3.add("⬅️ Main Menu");
-
-        List<KeyboardRow> keyboard = new ArrayList<>();
-        keyboard.add(row1);
-        keyboard.add(row2);
-        keyboard.add(row3);
-
-        return ReplyKeyboardMarkup.builder()
-                .keyboard(keyboard)
-                .resizeKeyboard(true)
-                .build();
+    // Edits the message the pressed button belongs to, or sends a new one when there is none
+    private void show(String chatId, Integer editMessageId, String text, InlineKeyboardMarkup markup) {
+        if (editMessageId == null) {
+            sendMessage(chatId, text, null, markup);
+            return;
+        }
+        try {
+            telegramClient.execute(EditMessageText.builder()
+                    .chatId(chatId)
+                    .messageId(editMessageId)
+                    .text(text)
+                    .parseMode("HTML")
+                    .replyMarkup(markup)
+                    .build());
+        } catch (TelegramApiException e) {
+            log.error("Failed to edit telegram message", e);
+        }
     }
 
     // Messages use HTML parse mode, so user text must be escaped
