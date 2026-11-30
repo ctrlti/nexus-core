@@ -109,6 +109,15 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
 
     @Override
     public void consume(Update update) {
+        // The polling library drops exceptions silently, so log them here
+        try {
+            handleUpdate(update);
+        } catch (Exception e) {
+            log.error("Failed to handle update {}", update.getUpdateId(), e);
+        }
+    }
+
+    private void handleUpdate(Update update) {
         if (update.hasCallbackQuery()) {
             handleCallbackQuery(update.getCallbackQuery());
             return;

@@ -19,6 +19,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -98,6 +99,13 @@ class NexusTelegramBotTest {
         ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
         verify(telegramClient).execute(sent.capture());
         assertEquals("✅ Done for now. Next: <b>30.08 09:00</b>", sent.getValue().getText());
+    }
+
+    @Test
+    void handlerError_shouldNotEscapeConsume() {
+        when(reminderService.getActiveInListOrder()).thenThrow(new IllegalStateException("db down"));
+
+        assertDoesNotThrow(() -> bot.consume(textUpdate("/tasks")));
     }
 
     @Test
