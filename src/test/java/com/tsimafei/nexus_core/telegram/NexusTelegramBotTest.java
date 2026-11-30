@@ -266,13 +266,13 @@ class NexusTelegramBotTest {
         bot.consume(textUpdate("/start"));
 
         var keyboard = (org.telegram.telegrambots.meta.api.objects.replykeyboard.ReplyKeyboardMarkup) onlyMessage().getReplyMarkup();
-        assertEquals(List.of(List.of("📋 Tasks", "💰 Balance"), List.of("➕ New", "📜 History")),
+        assertEquals(List.of(List.of("📋 Tasks", "💰 Balance"), List.of("➕ New task", "📜 History")),
                 keyboard.getKeyboard().stream().map(r -> r.stream().map(b -> b.getText()).toList()).toList());
     }
 
     @Test
     void newButton_shouldSwitchBottomKeyboardToTaskTypes() throws Exception {
-        bot.consume(textUpdate("➕ New"));
+        bot.consume(textUpdate("➕ New task"));
 
         SendMessage sent = onlyMessage();
         assertEquals("What do you want to add?", sent.getText());
@@ -294,7 +294,7 @@ class NexusTelegramBotTest {
         verify(telegramClient, times(2)).execute(sent.capture());
         assertEquals(List.of(List.of("⬅️ Back")), bottomLabels(sent.getAllValues().get(0)));
         verify(reminderService).createDailyReminder(USER, "Vitamins", java.time.LocalTime.of(8, 0));
-        assertEquals(List.of(List.of("📋 Tasks", "💰 Balance"), List.of("➕ New", "📜 History")),
+        assertEquals(List.of(List.of("📋 Tasks", "💰 Balance"), List.of("➕ New task", "📜 History")),
                 bottomLabels(sent.getAllValues().get(1)));
     }
 

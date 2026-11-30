@@ -59,7 +59,7 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
 
     private static final String BTN_TASKS = "📋 Tasks";
     private static final String BTN_BALANCE = "💰 Balance";
-    private static final String BTN_NEW = "➕ New";
+    private static final String BTN_NEW = "➕ New task";
     private static final String BTN_HISTORY = "📜 History";
     private static final String BTN_BACK = "⬅️ Back";
     private static final String BTN_NOTE = "📌 Note";
@@ -76,7 +76,7 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
             BTN_TASKS, BTN_BALANCE, BTN_NEW, BTN_HISTORY, BTN_BACK,
             BTN_NOTE, BTN_REMINDER, BTN_DAILY, BTN_WEEKLY, BTN_MONTHLY,
             BTN_INCOME, BTN_EXPENSE, BTN_TRANSFER,
-            "💰 Finance", "📝 Tasks & Notes", "⬅️ Main Menu",
+            "➕ New", "💰 Finance", "📝 Tasks & Notes", "⬅️ Main Menu",
             "📊 Balance", "➕ Add Income", "➖ Add Expense",
             "📋 List Tasks", "📌 Add Note",
             "⏰ One-time Reminder", "🔄 Weekly Reminder", "🔄 Monthly Reminder");
@@ -147,7 +147,7 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
                     new BotCommand("start", "Main menu"),
                     new BotCommand("tasks", "Tasks and reminders"),
                     new BotCommand("balance", "Accounts and balance"),
-                    new BotCommand("new", "Add a task, reminder or transaction"),
+                    new BotCommand("new", "Add a task or reminder"),
                     new BotCommand("history", "History"))).build());
         } catch (TelegramApiException e) {
             log.warn("Failed to register bot commands", e);
@@ -324,7 +324,7 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
                     sendBalance(chatId);
             case BTN_HISTORY, "/history" ->
                     sendHistory(chatId);
-            case BTN_NEW, "/new" ->
+            case BTN_NEW, "➕ New", "/new" ->
                     sendMessage(chatId, "What do you want to add?", newKeyboard(), null);
             case BTN_NOTE -> startInput(chatId, null, "NOTE", NOTE_PROMPT);
             case BTN_REMINDER -> startInput(chatId, null, "REMINDER", REMINDER_PROMPT);
