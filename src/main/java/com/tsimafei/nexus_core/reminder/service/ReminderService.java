@@ -51,6 +51,9 @@ public class ReminderService {
 
     @Transactional
     public Reminder createMonthlyReminder(String text, int dayOfMonth, LocalTime time) {
+        if (dayOfMonth < 1 || dayOfMonth > 31) {
+            throw new IllegalArgumentException("Day of month must be 1-31: " + dayOfMonth);
+        }
         LocalDate today = LocalDate.now();
         LocalDate targetDate = today.withDayOfMonth(Math.min(dayOfMonth, today.lengthOfMonth()));
         LocalDateTime remindAt = LocalDateTime.of(targetDate, time);
@@ -61,7 +64,9 @@ public class ReminderService {
             remindAt = LocalDateTime.of(targetDate, time);
         }
 
-        return reminderRepository.save(new Reminder(text, remindAt, "MONTHLY"));
+        Reminder reminder = new Reminder(text, remindAt, "MONTHLY");
+        reminder.setRepeatDay(dayOfMonth);
+        return reminderRepository.save(reminder);
     }
 
     public List<Reminder> getAllActive() {
@@ -124,7 +129,7 @@ public class ReminderService {
         if (reminder.getRemindAt() != null && !reminder.getRemindAt().isAfter(now)) {
             LocalDateTime next = reminder.getRemindAt();
             while (!next.isAfter(now)) {
-                next = nextOccurrence(next, reminder.getRepeatInterval());
+                next = nextOccurrence(next, reminder);
             }
             reminder.setRemindAt(next);
         }
@@ -133,11 +138,16 @@ public class ReminderService {
         reminderRepository.save(reminder);
     }
 
-    private static LocalDateTime nextOccurrence(LocalDateTime from, String interval) {
+    private static LocalDateTime nextOccurrence(LocalDateTime from, Reminder reminder) {
+        String interval = reminder.getRepeatInterval();
         return switch (interval.toUpperCase()) {
             case "DAILY" -> from.plusDays(1);
             case "WEEKLY" -> from.plusWeeks(1);
-            case "MONTHLY" -> from.plusMonths(1);
+            case "MONTHLY" -> {
+                LocalDateTime next = from.plusMonths(1);
+                int day = reminder.getRepeatDay() != null ? reminder.getRepeatDay() : from.getDayOfMonth();
+                yield next.withDayOfMonth(Math.min(day, next.toLocalDate().lengthOfMonth()));
+            }
             default -> throw new IllegalArgumentException("Unknown repeat interval: " + interval);
         };
     }

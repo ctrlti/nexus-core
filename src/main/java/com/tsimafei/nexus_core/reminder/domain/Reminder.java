@@ -36,6 +36,13 @@ public class Reminder {
     public LocalDateTime getSnoozedUntil() { return snoozedUntil; }
     public void setSnoozedUntil(LocalDateTime snoozedUntil) { this.snoozedUntil = snoozedUntil; }
 
+    // Monthly reminders only: the day of month they should fire on
+    @Column(name = "repeat_day")
+    private Integer repeatDay;
+
+    public Integer getRepeatDay() { return repeatDay; }
+    public void setRepeatDay(Integer repeatDay) { this.repeatDay = repeatDay; }
+
     public boolean isRecurring() { return !"NONE".equalsIgnoreCase(repeatInterval); }
 
     public Integer getNagIntervalMinutes() { return nagIntervalMinutes; }

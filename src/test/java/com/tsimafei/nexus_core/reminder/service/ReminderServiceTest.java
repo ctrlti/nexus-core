@@ -142,6 +142,31 @@ class ReminderServiceTest {
     }
 
     @Test
+    void monthlyOn31st_shouldReturnTo31stAfterShortMonths() {
+        LocalDateTime jan31 = LocalDateTime.of(2027, 1, 31, 12, 0);
+        Reminder rent = new Reminder("Rent", jan31, "MONTHLY");
+        rent.setRepeatDay(31);
+
+        reminderService.processTriggeredReminder(rent, jan31);
+        assertEquals(LocalDateTime.of(2027, 2, 28, 12, 0), rent.getRemindAt());
+
+        reminderService.processTriggeredReminder(rent, rent.getRemindAt());
+        assertEquals(LocalDateTime.of(2027, 3, 31, 12, 0), rent.getRemindAt());
+
+        reminderService.processTriggeredReminder(rent, rent.getRemindAt());
+        assertEquals(LocalDateTime.of(2027, 4, 30, 12, 0), rent.getRemindAt());
+    }
+
+    @Test
+    void createMonthlyReminder_shouldStoreDayAndRejectInvalidDay() {
+        when(reminderRepository.save(any(Reminder.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        assertEquals(31, reminderService.createMonthlyReminder("Rent", 31, LocalTime.NOON).getRepeatDay());
+        assertThrows(IllegalArgumentException.class, () -> reminderService.createMonthlyReminder("Rent", 0, LocalTime.NOON));
+        assertThrows(IllegalArgumentException.class, () -> reminderService.createMonthlyReminder("Rent", 32, LocalTime.NOON));
+    }
+
+    @Test
     void getActiveInListOrder_shouldPutNotesThenSoonestThenRecurring() {
         LocalDateTime base = LocalDateTime.of(2026, 12, 1, 9, 0);
         Reminder daily = new Reminder("daily", base, "DAILY");
