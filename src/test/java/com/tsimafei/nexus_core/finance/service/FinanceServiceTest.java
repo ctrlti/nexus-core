@@ -8,10 +8,12 @@ import com.tsimafei.nexus_core.finance.repository.TransactionRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -105,6 +107,80 @@ class FinanceServiceTest {
         verify(accountRepository).save(from);
         verify(accountRepository).save(to);
         verify(transactionRepository, times(2)).save(any(Transaction.class));
+    }
+
+    @Test
+    void transfer_shouldSaveNoteOnBothTransactions() {
+        Account from = createAccount("Card", "PLN", BigDecimal.valueOf(500.00));
+        Account to = createAccount("Cash", "PLN", BigDecimal.valueOf(100.00));
+        when(accountRepository.findByName("Card")).thenReturn(Optional.of(from));
+        when(accountRepository.findByName("Cash")).thenReturn(Optional.of(to));
+
+        financeService.transfer("Card", "Cash", BigDecimal.valueOf(200.00), " ATM withdrawal ");
+
+        ArgumentCaptor<Transaction> saved = ArgumentCaptor.forClass(Transaction.class);
+        verify(transactionRepository, times(2)).save(saved.capture());
+        assertEquals(List.of("ATM withdrawal", "ATM withdrawal"),
+                saved.getAllValues().stream().map(Transaction::getComment).toList());
+    }
+
+    @Test
+    void transfer_withoutNote_shouldLeaveCommentEmpty() {
+        Account from = createAccount("Card", "PLN", BigDecimal.valueOf(500.00));
+        Account to = createAccount("Cash", "PLN", BigDecimal.valueOf(100.00));
+        when(accountRepository.findByName("Card")).thenReturn(Optional.of(from));
+        when(accountRepository.findByName("Cash")).thenReturn(Optional.of(to));
+
+        financeService.transfer("Card", "Cash", BigDecimal.TEN, "");
+
+        ArgumentCaptor<Transaction> saved = ArgumentCaptor.forClass(Transaction.class);
+        verify(transactionRepository, times(2)).save(saved.capture());
+        saved.getAllValues().forEach(tx -> assertNull(tx.getComment()));
+    }
+
+    @Test
+    void getTotalInPln_shouldIncludeAllCurrencies() {
+        when(accountRepository.findAll()).thenReturn(List.of(
+                createAccount("PLN Card", "PLN", new BigDecimal("100.00")),
+                createAccount("USD Cash", "USD", new BigDecimal("10.00")),
+                createAccount("USD Card", "USD", new BigDecimal("5.00")),
+                createAccount("EUR Cash", "EUR", new BigDecimal("2.00"))));
+        when(nbpExchangeRateService.getRate("PLN")).thenReturn(BigDecimal.ONE);
+        when(nbpExchangeRateService.getRate("USD")).thenReturn(new BigDecimal("4.00"));
+        when(nbpExchangeRateService.getRate("EUR")).thenReturn(new BigDecimal("4.30"));
+
+        // 100 + 15 * 4.00 + 2 * 4.30
+        assertEquals(new BigDecimal("168.60"), financeService.getTotalInPln());
+        verify(nbpExchangeRateService, times(1)).getRate("USD");
+    }
+
+    @Test
+    void addTransaction_nonPositiveAmount_shouldThrow() {
+        assertThrows(IllegalArgumentException.class,
+                () -> financeService.addTransaction("Main", BigDecimal.ZERO, "EXPENSE", ""));
+        assertThrows(IllegalArgumentException.class,
+                () -> financeService.addTransaction("Main", new BigDecimal("-5"), "EXPENSE", ""));
+        verify(accountRepository, never()).save(any());
+    }
+
+    @Test
+    void createAccount_shouldSetType() {
+        when(accountRepository.findByName("PLN Cash")).thenReturn(Optional.empty());
+        when(accountRepository.save(any(Account.class))).thenAnswer(i -> i.getArgument(0));
+
+        Account account = financeService.createAccount("PLN Cash", "pln", "cash");
+
+        assertEquals("CASH", account.getType());
+        assertEquals("PLN", account.getCurrency());
+        assertEquals(BigDecimal.ZERO, account.getBalance());
+    }
+
+    @Test
+    void createAccount_unknownType_shouldThrow() {
+        when(accountRepository.findByName("X")).thenReturn(Optional.empty());
+
+        assertThrows(IllegalArgumentException.class, () -> financeService.createAccount("X", "PLN", "crypto"));
+        verify(accountRepository, never()).save(any());
     }
 
     @Test
