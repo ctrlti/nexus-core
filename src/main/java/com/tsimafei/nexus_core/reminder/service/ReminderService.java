@@ -183,6 +183,19 @@ public class ReminderService {
         });
     }
 
+    // Repeat every N minutes after the next trigger, until Done; the next trigger time stays as it is
+    @Transactional
+    public void enableNag(Long id, int minutes) {
+        if (minutes <= 0) {
+            throw new IllegalArgumentException("Interval must be positive");
+        }
+        reminderRepository.findById(id).ifPresent(reminder -> {
+            reminder.setNagIntervalMinutes(minutes);
+            reminderRepository.save(reminder);
+            log(reminder, ReminderEvent.Type.NAG_ON, LocalDateTime.now(), null, minutes);
+        });
+    }
+
     /**
      * "Done" from a notification. A recurring reminder only closes the current
      * occurrence and keeps its schedule; anything else is completed.

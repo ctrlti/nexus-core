@@ -272,7 +272,13 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
             });
         } else if (data.startsWith("SNOOZE_")) {
             handleSnoozeCallback(chatId, data);
+        } else if (data.startsWith("NAG_")) {
+            String[] parts = data.split("_");
+            int minutes = Integer.parseInt(parts[1]);
+            reminderService.enableNag(Long.parseLong(parts[2]), minutes);
+            sendMessage(chatId, String.format("🔁 Nag mode enabled! Bot will remind every <b>%d</b> minutes until marked done.", minutes), null, null);
         } else if (data.startsWith("START_NAG_")) {
+            // Button of notifications sent before "Later…" replaced it
             Long taskId = Long.parseLong(data.replace("START_NAG_", ""));
             pendingNagTasks.put(chatId, taskId);
             userStates.put(chatId, "SET_NAG_MINUTES");
@@ -367,7 +373,8 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
                 }
 
                 reminderService.snoozeReminder(taskId, newTime);
-                sendMessage(chatId, String.format("💤 Reminder snoozed until <b>%s</b>.", readableTime), buildTasksKeyboard(), null);
+                sendMessage(chatId, String.format("💤 Reminder snoozed until <b>%s</b>.", readableTime), null,
+                        buildRepeatKeyboard(taskId));
             }
 
         } catch (ReminderTimeParser.PastTimeException e) {
@@ -729,14 +736,12 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
         String[] parts = data.split("_");
         Long taskId = Long.parseLong(parts[2]);
 
-        // Custom snooze: minutes, a time or a date
+        // "Later…": minutes, a time, a day or a date
         if ("CUSTOM".equals(parts[1])) {
             pendingSnoozeTasks.put(chatId, taskId);
             userStates.put(chatId, "CUSTOM_SNOOZE");
-            sendMessage(chatId, "Enter snooze delay or exact time:\n\n" +
-                    "• Minutes: <code>45</code>\n" +
-                    "• Time today/tomorrow: <code>18:30</code>\n" +
-                    "• Specific date: <code>25.09 14:00</code>", null, null);
+            sendMessage(chatId, "⏱ When? <code>45</code>, <code>18:30</code>, <code>tomorrow 9:00</code>, "
+                    + "<code>fri 10:00</code>, <code>25.12 14:00</code>", null, null);
             return;
         }
 
@@ -754,6 +759,23 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
 
         reminderService.snoozeReminder(taskId, newTime);
         sendMessage(chatId, String.format("💤 Reminder snoozed until <b>%s</b>.", readableTime), null, null);
+    }
+
+    // Offered after "Later…": keep repeating from the snoozed time until Done
+    private InlineKeyboardMarkup buildRepeatKeyboard(Long taskId) {
+        return InlineKeyboardMarkup.builder().keyboard(List.of(
+                repeatRow("🔁 Repeat every 10m", 10, taskId),
+                repeatRow("🔁 Repeat every 30m", 30, taskId),
+                repeatRow("🔁 Repeat every 1h", 60, taskId))).build();
+    }
+
+    private static InlineKeyboardRow repeatRow(String label, int minutes, Long taskId) {
+        InlineKeyboardRow row = new InlineKeyboardRow();
+        row.add(InlineKeyboardButton.builder()
+                .text(label)
+                .callbackData(String.format("NAG_%d_%d", minutes, taskId))
+                .build());
+        return row;
     }
 
     private InlineKeyboardMarkup buildSnoozeKeyboard(Long taskId) {
@@ -777,14 +799,9 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
                 .callbackData(String.format("SNOOZE_TOMORROW_%d", taskId))
                 .build();
 
-        InlineKeyboardButton btnCustom = InlineKeyboardButton.builder()
-                .text("⏱ Custom")
+        InlineKeyboardButton btnLater = InlineKeyboardButton.builder()
+                .text("⏱ Later…")
                 .callbackData(String.format("SNOOZE_CUSTOM_%d", taskId))
-                .build();
-
-        InlineKeyboardButton btnNag = InlineKeyboardButton.builder()
-                .text("🔁 Nag every...")
-                .callbackData(String.format("START_NAG_%d", taskId))
                 .build();
 
         InlineKeyboardButton btnDone = InlineKeyboardButton.builder()
@@ -799,10 +816,9 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
 
         InlineKeyboardRow row2 = new InlineKeyboardRow();
         row2.add(btnTomorrow);
-        row2.add(btnCustom);
+        row2.add(btnLater);
 
         InlineKeyboardRow row3 = new InlineKeyboardRow();
-        row3.add(btnNag);
         row3.add(btnDone);
 
         List<InlineKeyboardRow> rows = new ArrayList<>();

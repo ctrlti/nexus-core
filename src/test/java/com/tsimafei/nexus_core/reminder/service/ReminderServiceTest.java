@@ -191,6 +191,21 @@ class ReminderServiceTest {
     }
 
     @Test
+    void enableNag_shouldKeepNextTriggerTime() {
+        LocalDateTime snoozedTo = LocalDateTime.of(2026, 12, 1, 9, 0);
+        Reminder daily = new Reminder("Pills", LocalDateTime.of(2026, 12, 2, 8, 0), "DAILY");
+        daily.setSnoozedUntil(snoozedTo);
+        when(reminderRepository.findById(3L)).thenReturn(Optional.of(daily));
+
+        reminderService.enableNag(3L, 30);
+
+        assertEquals(30, daily.getNagIntervalMinutes());
+        assertEquals(snoozedTo, daily.getSnoozedUntil());
+        assertEquals(LocalDateTime.of(2026, 12, 2, 8, 0), daily.getRemindAt());
+        verify(eventRepository).save(any(ReminderEvent.class));
+    }
+
+    @Test
     void monthlyOn31st_shouldReturnTo31stAfterShortMonths() {
         LocalDateTime jan31 = LocalDateTime.of(2027, 1, 31, 12, 0);
         Reminder rent = new Reminder("Rent", jan31, "MONTHLY");

@@ -109,6 +109,45 @@ class NexusTelegramBotTest {
     }
 
     @Test
+    void notification_shouldOfferLaterInsteadOfCustomAndNag() throws Exception {
+        when(reminderService.getDueReminders()).thenReturn(List.of(reminder(7L, "Call")));
+
+        bot.checkAndSendReminders();
+
+        ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
+        verify(telegramClient).execute(sent.capture());
+        var keyboard = (org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup) sent.getValue().getReplyMarkup();
+        List<List<String>> labels = keyboard.getKeyboard().stream()
+                .map(row -> row.stream().map(b -> b.getText()).toList())
+                .toList();
+        assertEquals(List.of(
+                List.of("⏰ +15m", "⏰ +1h", "⏰ +3h"),
+                List.of("📅 Tomorrow 09:00", "⏱ Later…"),
+                List.of("✅ Done")), labels);
+    }
+
+    @Test
+    void laterAnswer_shouldSnoozeAndOfferRepeat() throws Exception {
+        bot.consume(callbackUpdate("SNOOZE_CUSTOM_7"));
+        bot.consume(textUpdate("tomorrow 9:00"));
+
+        verify(reminderService).snoozeReminder(7L, LocalDateTime.now().toLocalDate().plusDays(1).atTime(9, 0));
+        ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
+        verify(telegramClient, times(2)).execute(sent.capture());
+        var keyboard = (org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup) sent.getValue().getReplyMarkup();
+        assertEquals(List.of("NAG_10_7", "NAG_30_7", "NAG_60_7"),
+                keyboard.getKeyboard().stream().map(row -> row.get(0).getCallbackData()).toList());
+    }
+
+    @Test
+    void repeatButton_shouldEnableNagWithoutMovingTime() {
+        bot.consume(callbackUpdate("NAG_30_7"));
+
+        verify(reminderService).enableNag(7L, 30);
+        verify(reminderService, never()).setNagMode(any(), org.mockito.ArgumentMatchers.anyInt());
+    }
+
+    @Test
     void buttonPress_shouldBeAnswered() throws Exception {
         bot.consume(callbackUpdate("CANCEL_TASK_PICK"));
 
