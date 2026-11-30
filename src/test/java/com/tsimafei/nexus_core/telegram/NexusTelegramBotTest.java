@@ -39,6 +39,7 @@ class NexusTelegramBotTest {
     private static final int MENU_MESSAGE_ID = 42;
 
     private ReminderService reminderService;
+    private FinanceService financeService;
     private UserService userService;
     private BotUser owner;
     private TelegramClient telegramClient;
@@ -54,7 +55,8 @@ class NexusTelegramBotTest {
         when(userService.findByTelegramId(CHAT_ID)).thenReturn(Optional.of(owner));
         when(userService.findById(USER)).thenReturn(Optional.of(owner));
         when(userService.getAdmins()).thenReturn(List.of(owner));
-        bot = new NexusTelegramBot("token", mock(FinanceService.class), reminderService, userService, telegramClient);
+        financeService = mock(FinanceService.class);
+        bot = new NexusTelegramBot("token", financeService, reminderService, userService, telegramClient);
     }
 
     @Test
@@ -269,17 +271,80 @@ class NexusTelegramBotTest {
     }
 
     @Test
-    void newButton_shouldOfferEverythingIncludingDaily() throws Exception {
+    void newButton_shouldSwitchBottomKeyboardToTaskTypes() throws Exception {
         bot.consume(textUpdate("➕ New"));
 
         SendMessage sent = onlyMessage();
         assertEquals("What do you want to add?", sent.getText());
-        var keyboard = (org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup) sent.getReplyMarkup();
         assertEquals(List.of(
                 List.of("📌 Note", "⏰ Reminder"),
                 List.of("🔄 Daily", "🔄 Weekly", "🔄 Monthly"),
-                List.of("➖ Expense", "➕ Income", "🔁 Transfer")),
-                keyboard.getKeyboard().stream().map(r -> r.stream().map(b -> b.getText()).toList()).toList());
+                List.of("⬅️ Back")), bottomLabels(sent));
+    }
+
+    @Test
+    void dailyFromBottomKeyboard_shouldAskWithBackAndCreateReminder() throws Exception {
+        when(reminderService.createDailyReminder(any(), anyString(), any()))
+                .thenAnswer(inv -> new Reminder(inv.getArgument(1), LocalDateTime.of(2026, 12, 1, 8, 0), "DAILY"));
+
+        bot.consume(textUpdate("🔄 Daily"));
+        bot.consume(textUpdate("8:00 Vitamins"));
+
+        ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
+        verify(telegramClient, times(2)).execute(sent.capture());
+        assertEquals(List.of(List.of("⬅️ Back")), bottomLabels(sent.getAllValues().get(0)));
+        verify(reminderService).createDailyReminder(USER, "Vitamins", java.time.LocalTime.of(8, 0));
+        assertEquals(List.of(List.of("📋 Tasks", "💰 Balance"), List.of("➕ New", "📜 History")),
+                bottomLabels(sent.getAllValues().get(1)));
+    }
+
+    @Test
+    void backWhileTyping_shouldCancelAndShowMainKeyboard() throws Exception {
+        bot.consume(textUpdate("📌 Note"));
+        bot.consume(textUpdate("⬅️ Back"));
+        bot.consume(textUpdate("not a note"));
+
+        verify(reminderService, never()).createNote(any(), anyString());
+    }
+
+    @Test
+    void expenseFromBottomKeyboard_shouldPickAccountByButtonAndRecord() throws Exception {
+        when(financeService.getAllAccounts(USER)).thenReturn(List.of(
+                account("USD Cash"), account("USD Card"), account("EUR Cash")));
+
+        bot.consume(textUpdate("➖ Expense"));
+        bot.consume(textUpdate("USD Card"));
+        bot.consume(textUpdate("12.5 coffee"));
+
+        ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
+        verify(telegramClient, times(3)).execute(sent.capture());
+        assertEquals(List.of(List.of("USD Cash", "USD Card"), List.of("EUR Cash"), List.of("⬅️ Back")),
+                bottomLabels(sent.getAllValues().get(0)));
+        verify(financeService).addTransaction(USER, "USD Card", new java.math.BigDecimal("12.5"), "EXPENSE", "coffee");
+    }
+
+    @Test
+    void unknownAccountName_shouldRecordNothing() {
+        when(financeService.getAllAccounts(USER)).thenReturn(List.of(account("USD Cash")));
+
+        bot.consume(textUpdate("➖ Expense"));
+        bot.consume(textUpdate("Bitcoin wallet"));
+        bot.consume(textUpdate("12.5 coffee"));
+
+        verify(financeService, never()).addTransaction(any(), anyString(), any(), anyString(), anyString());
+    }
+
+    private static com.tsimafei.nexus_core.finance.domain.Account account(String name) {
+        com.tsimafei.nexus_core.finance.domain.Account account = new com.tsimafei.nexus_core.finance.domain.Account();
+        account.setName(name);
+        account.setCurrency(name.substring(0, 3));
+        account.setBalance(java.math.BigDecimal.ZERO);
+        return account;
+    }
+
+    private static List<List<String>> bottomLabels(SendMessage message) {
+        var keyboard = (org.telegram.telegrambots.meta.api.objects.replykeyboard.ReplyKeyboardMarkup) message.getReplyMarkup();
+        return keyboard.getKeyboard().stream().map(r -> r.stream().map(b -> b.getText()).toList()).toList();
     }
 
     @Test
@@ -307,12 +372,11 @@ class NexusTelegramBotTest {
     }
 
     @Test
-    void balance_shouldOfferIncomeExpenseAndTransfer() throws Exception {
+    void balance_shouldSwitchBottomKeyboardToFinanceActions() throws Exception {
         bot.consume(textUpdate("💰 Balance"));
 
-        var keyboard = (org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup) onlyMessage().getReplyMarkup();
-        assertEquals(List.of("ADD_INCOME", "ADD_EXPENSE", "START_TRANSFER"),
-                keyboard.getKeyboard().get(0).stream().map(b -> b.getCallbackData()).toList());
+        assertEquals(List.of(List.of("➕ Income", "➖ Expense"), List.of("🔁 Transfer", "⬅️ Back")),
+                bottomLabels(onlyMessage()));
     }
 
     @Test
