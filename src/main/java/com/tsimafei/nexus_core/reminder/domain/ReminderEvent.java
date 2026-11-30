@@ -13,8 +13,9 @@ public class ReminderEvent {
         FIRED,     // targetAt: the time it was due
         SNOOZED,   // targetAt: new trigger time
         NAG_ON,    // minutes: nag interval
-        DONE,      // from a notification; a recurring reminder keeps going
-        REMOVED    // from the task list or /done
+        DONE,      // a one-time task or one occurrence of a recurring one
+        REMOVED,   // deleted
+        FINISHED   // a recurring series stopped for good
     }
 
     @Id

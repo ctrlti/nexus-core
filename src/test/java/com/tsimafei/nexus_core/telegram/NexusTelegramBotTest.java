@@ -485,28 +485,140 @@ class NexusTelegramBotTest {
     }
 
     @Test
-    void taskList_shouldKeepLayout() throws Exception {
+    void taskList_shouldShowSectionsAndOneButtonPerTask() throws Exception {
         LocalDateTime at = LocalDateTime.of(2026, 12, 1, 9, 0);
         when(reminderService.getActiveInListOrder(USER)).thenReturn(List.of(
-                new Reminder("Milk", null, "NONE"),
-                new Reminder("Dentist", at, "NONE"),
-                new Reminder("Pills", at, "DAILY")));
+                task(1L, "Milk", null, "NONE"),
+                task(2L, "Dentist", at, "NONE"),
+                task(3L, "Pills", at, "DAILY")));
 
         bot.consume(textUpdate("/tasks"));
 
-        ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
-        verify(telegramClient).execute(sent.capture());
+        SendMessage sent = onlyMessage();
         assertEquals("""
                 <b>Active Tasks &amp; Reminders</b>
 
                 📌 <b>Notes:</b>
-                • #1 Milk
+                • Milk
 
                 ⏰ <b>Upcoming:</b>
-                • #2 Dentist — <b>01.12 09:00</b>
+                • Dentist — <b>01.12 09:00</b>
 
                 🔄 <b>Recurring:</b>
-                • #3 [DAILY] Pills — <b>01.12 09:00</b>""", sent.getValue().getText());
+                • [DAILY] Pills — <b>01.12 09:00</b>""", sent.getText());
+        assertEquals(List.of(
+                List.of("📌 Milk", "⏰ Dentist · 01.12"),
+                List.of("🔄 Pills · daily"),
+                List.of("⬅️ Back")), bottomLabels(sent));
+    }
+
+    @Test
+    void taskButtons_shouldBeUniqueAndShort() throws Exception {
+        when(reminderService.getActiveInListOrder(USER)).thenReturn(List.of(
+                task(1L, "Gym", null, "NONE"),
+                task(2L, "Gym", null, "NONE"),
+                task(3L, "A very long note that does not fit on a button", null, "NONE")));
+
+        bot.consume(textUpdate("/tasks"));
+
+        assertEquals(List.of(List.of("📌 Gym", "📌 Gym (2)"), List.of("📌 A very long note that d…"), List.of("⬅️ Back")),
+                bottomLabels(onlyMessage()));
+    }
+
+    @Test
+    void pickingTask_shouldOpenItsCard() throws Exception {
+        Reminder dentist = task(2L, "Dentist", LocalDateTime.of(2026, 12, 1, 9, 0), "NONE");
+        when(reminderService.getActiveInListOrder(USER)).thenReturn(List.of(dentist));
+        when(reminderService.findActive(USER, 2L)).thenReturn(Optional.of(dentist));
+
+        bot.consume(textUpdate("/tasks"));
+        bot.consume(textUpdate("⏰ Dentist · 01.12"));
+
+        ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
+        verify(telegramClient, times(2)).execute(sent.capture());
+        SendMessage card = sent.getAllValues().get(1);
+        assertEquals("⏰ <b>Dentist</b>\n01.12 09:00", card.getText());
+        assertEquals(List.of(List.of("✅ Done", "⏱ Later…"), List.of("🗑 Delete", "📋 Tasks")), bottomLabels(card));
+    }
+
+    @Test
+    void cardDone_shouldCompleteTheOpenTask() {
+        openCard(task(2L, "Dentist", LocalDateTime.of(2026, 12, 1, 9, 0), "NONE"), "⏰ Dentist · 01.12");
+        when(reminderService.completeOccurrence(USER, 2L)).thenReturn(Optional.of(task(2L, "Dentist", null, "NONE")));
+
+        bot.consume(textUpdate("✅ Done"));
+
+        verify(reminderService).completeOccurrence(USER, 2L);
+    }
+
+    @Test
+    void cardDelete_shouldDeleteTheOpenTask() {
+        openCard(task(1L, "Milk", null, "NONE"), "📌 Milk");
+
+        bot.consume(textUpdate("🗑 Delete"));
+
+        verify(reminderService).deleteById(USER, 1L);
+    }
+
+    @Test
+    void recurringCard_shouldOfferDoneForTodayAndStopSeries() throws Exception {
+        Reminder pills = task(3L, "Pills", LocalDateTime.of(2026, 12, 1, 9, 0), "DAILY");
+        openCard(pills, "🔄 Pills · daily");
+
+        bot.consume(textUpdate("🏁 Stop series"));
+
+        verify(reminderService).finishSeries(USER, 3L);
+        verify(reminderService, never()).deleteById(any(), any());
+    }
+
+    @Test
+    void cardLater_shouldSnoozeTheOpenTask() {
+        openCard(task(2L, "Dentist", LocalDateTime.of(2026, 12, 1, 9, 0), "NONE"), "⏰ Dentist · 01.12");
+
+        bot.consume(textUpdate("⏱ Later…"));
+        bot.consume(textUpdate("tomorrow 9:00"));
+
+        verify(reminderService).snoozeReminder(USER, 2L, LocalDateTime.now().toLocalDate().plusDays(1).atTime(9, 0));
+    }
+
+    @Test
+    void taskOfAnotherUser_shouldNotOpen() throws Exception {
+        when(reminderService.getActiveInListOrder(USER)).thenReturn(List.of(task(2L, "Dentist", null, "NONE")));
+        when(reminderService.findActive(USER, 2L)).thenReturn(Optional.empty());
+
+        bot.consume(textUpdate("/tasks"));
+        bot.consume(textUpdate("📌 Dentist"));
+        bot.consume(textUpdate("🗑 Delete"));
+
+        verify(reminderService, never()).deleteById(any(), any());
+    }
+
+    @Test
+    void cardText_shouldDescribeSchedule() {
+        Reminder weekly = task(5L, "Team sync", LocalDateTime.of(2026, 12, 7, 9, 30), "WEEKLY");
+        weekly.setNagIntervalMinutes(10);
+        Reminder monthly = task(6L, "Rent", LocalDateTime.of(2027, 2, 28, 12, 0), "MONTHLY");
+        monthly.setRepeatDay(31);
+        monthly.setSnoozedUntil(LocalDateTime.of(2026, 12, 1, 18, 0));
+
+        assertEquals("🔄 <b>Team sync</b>\nEvery Monday at 09:30, next 07.12 09:30\n🔁 Repeats every 10 min until done",
+                NexusTelegramBot.cardText(weekly));
+        assertEquals("🔄 <b>Rent</b>\nMonthly on day 31 at 12:00, next 28.02 12:00\n💤 Snoozed until 01.12 18:00",
+                NexusTelegramBot.cardText(monthly));
+    }
+
+    private void openCard(Reminder task, String label) {
+        when(reminderService.getActiveInListOrder(USER)).thenReturn(List.of(task));
+        when(reminderService.findActive(USER, task.getId())).thenReturn(Optional.of(task));
+        bot.consume(textUpdate("/tasks"));
+        bot.consume(textUpdate(label));
+    }
+
+    private static Reminder task(Long id, String text, LocalDateTime at, String interval) {
+        Reminder task = new Reminder(text, at, interval);
+        task.setId(id);
+        task.setUserId(USER);
+        return task;
     }
 
     @Test

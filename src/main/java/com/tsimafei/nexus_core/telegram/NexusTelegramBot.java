@@ -71,6 +71,17 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
     private static final String BTN_EXPENSE = "➖ Expense";
     private static final String BTN_TRANSFER = "🔁 Transfer";
 
+    // Task card actions; not menu buttons, so the open card stays selected
+    private static final String CARD_DONE = "✅ Done";
+    private static final String CARD_DONE_TODAY = "✅ Done for today";
+    private static final String CARD_LATER = "⏱ Later…";
+    private static final String CARD_DELETE = "🗑 Delete";
+    private static final String CARD_STOP = "🏁 Stop series";
+
+    private static final String LATER_PROMPT = "⏱ When? <code>45</code>, <code>18:30</code>, <code>tomorrow 9:00</code>, "
+            + "<code>fri 10:00</code>, <code>25.12 14:00</code>";
+    private static final DateTimeFormatter DAY_MONTH = DateTimeFormatter.ofPattern("dd.MM");
+
     // Reply keyboard labels: the current ones and those of the old keyboards still shown in chats
     private static final Set<String> MENU_BUTTONS = Set.of(
             BTN_TASKS, BTN_BALANCE, BTN_NEW, BTN_HISTORY, BTN_BACK,
@@ -101,6 +112,9 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
     private final Map<String, String> targetTransferAccounts = new ConcurrentHashMap<>();
     private final Map<String, Long> pendingSnoozeTasks = new ConcurrentHashMap<>();
     private final Map<String, Long> pendingNagTasks = new ConcurrentHashMap<>();
+    // Task list buttons shown to each chat: label -> task id
+    private final Map<String, Map<String, Long>> taskButtons = new ConcurrentHashMap<>();
+    private final Map<String, Long> openTasks = new ConcurrentHashMap<>();
 
     @Autowired
     public NexusTelegramBot(
@@ -312,6 +326,8 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
         targetTransferAccounts.remove(chatId);
         pendingSnoozeTasks.remove(chatId);
         pendingNagTasks.remove(chatId);
+        taskButtons.remove(chatId);
+        openTasks.remove(chatId);
     }
 
     private void handleCommand(String chatId, String text) {
@@ -514,6 +530,16 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
                 Reminder reminder = reminderService.createOneTimeReminder(userId(), task, remindAt);
                 sendMessage(chatId, String.format("⏰ Reminder set for <b>%s</b>!",
                         reminder.getRemindAt().format(DATE_FORMATTER)), mainKeyboard(), null);
+            } else if ("PICK_TASK".equals(state)) {
+                Long taskId = Optional.ofNullable(taskButtons.remove(chatId)).map(buttons -> buttons.get(text)).orElse(null);
+                Optional<Reminder> task = taskId == null ? Optional.empty() : reminderService.findActive(userId(), taskId);
+                if (task.isPresent()) {
+                    showTaskCard(chatId, task.get());
+                } else {
+                    handleCommand(chatId, text);
+                }
+            } else if ("TASK_CARD".equals(state)) {
+                handleCardAction(chatId, openTasks.remove(chatId), text);
             } else if ("PICK_ACCOUNT_INCOME".equals(state) || "PICK_ACCOUNT_EXPENSE".equals(state)) {
                 boolean income = "PICK_ACCOUNT_INCOME".equals(state);
                 Account account = financeService.getAllAccounts(userId()).stream()
@@ -743,9 +769,7 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
         StringBuilder sb = new StringBuilder("<b>Active Tasks &amp; Reminders</b>\n");
         String section = null;
 
-        for (int i = 0; i < tasks.size(); i++) {
-            Reminder task = tasks.get(i);
-            int number = i + 1;
+        for (Reminder task : tasks) {
 
             String taskSection = task.getRemindAt() == null ? "📌 <b>Notes:</b>"
                     : task.isRecurring() ? "🔄 <b>Recurring:</b>" : "⏰ <b>Upcoming:</b>";
@@ -755,27 +779,125 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
             }
 
             if (task.getRemindAt() == null) {
-                sb.append(String.format("• #%d %s\n", number, esc(task.getText())));
+                sb.append(String.format("• %s\n", esc(task.getText())));
             } else if (task.isRecurring()) {
-                sb.append(String.format("• #%d [%s] %s — <b>%s</b>\n",
-                        number, task.getRepeatInterval(), esc(task.getText()),
+                sb.append(String.format("• [%s] %s — <b>%s</b>\n",
+                        task.getRepeatInterval(), esc(task.getText()),
                         task.getRemindAt().format(DATE_FORMATTER)));
             } else {
-                sb.append(String.format("• #%d %s — <b>%s</b>\n",
-                        number, esc(task.getText()), task.getRemindAt().format(DATE_FORMATTER)));
+                sb.append(String.format("• %s — <b>%s</b>\n",
+                        esc(task.getText()), task.getRemindAt().format(DATE_FORMATTER)));
             }
         }
 
-        InlineKeyboardButton completeBtn = InlineKeyboardButton.builder()
-                .text("✅ Complete Task")
-                .callbackData("SHOW_TASKS_TO_COMPLETE")
-                .build();
+        // One bottom button per task; pressing it opens the task card
+        Map<String, Long> buttons = new java.util.LinkedHashMap<>();
+        for (Reminder task : tasks) {
+            String label = taskLabel(task);
+            String unique = label;
+            for (int n = 2; buttons.containsKey(unique); n++) {
+                unique = label + " (" + n + ")";
+            }
+            buttons.put(unique, task.getId());
+        }
+        clearPendingInput(chatId);
+        taskButtons.put(chatId, buttons);
+        userStates.put(chatId, "PICK_TASK");
 
-        InlineKeyboardRow row = new InlineKeyboardRow();
-        row.add(completeBtn);
+        List<List<String>> rows = new ArrayList<>();
+        List<String> labels = new ArrayList<>(buttons.keySet());
+        for (int i = 0; i < labels.size(); i += 2) {
+            rows.add(labels.subList(i, Math.min(i + 2, labels.size())));
+        }
+        rows.add(List.of(BTN_BACK));
+        sendMessage(chatId, sb.toString().trim(), keyboard(rows), null);
+    }
 
-        InlineKeyboardMarkup markup = InlineKeyboardMarkup.builder().keyboard(List.of(row)).build();
-        sendMessage(chatId, sb.toString().trim(), null, markup);
+    private static String taskLabel(Reminder task) {
+        String text = task.getText().replaceAll("\\s+", " ").trim();
+        if (text.length() > 24) {
+            text = text.substring(0, 23) + "…";
+        }
+        if (task.getRemindAt() == null) {
+            return "📌 " + text;
+        }
+        if (!task.isRecurring()) {
+            return "⏰ " + text + " · " + task.getRemindAt().format(DAY_MONTH);
+        }
+        return "🔄 " + text + " · " + task.getRepeatInterval().toLowerCase();
+    }
+
+    private void showTaskCard(String chatId, Reminder task) {
+        clearPendingInput(chatId);
+        userStates.put(chatId, "TASK_CARD");
+        openTasks.put(chatId, task.getId());
+
+        List<List<String>> rows;
+        if (task.getRemindAt() == null) {
+            rows = List.of(List.of(CARD_DONE, CARD_DELETE), List.of(BTN_TASKS));
+        } else if (task.isRecurring()) {
+            rows = List.of(List.of(CARD_DONE_TODAY, CARD_LATER), List.of(CARD_STOP, BTN_TASKS));
+        } else {
+            rows = List.of(List.of(CARD_DONE, CARD_LATER), List.of(CARD_DELETE, BTN_TASKS));
+        }
+        sendMessage(chatId, cardText(task), keyboard(rows), null);
+    }
+
+    static String cardText(Reminder task) {
+        if (task.getRemindAt() == null) {
+            return "📌 <b>" + esc(task.getText()) + "</b>";
+        }
+        StringBuilder sb = new StringBuilder();
+        String time = task.getRemindAt().format(TIME_FORMATTER);
+        if (!task.isRecurring()) {
+            sb.append("⏰ <b>").append(esc(task.getText())).append("</b>\n")
+                    .append(task.getRemindAt().format(DATE_FORMATTER));
+        } else {
+            String schedule = switch (task.getRepeatInterval().toUpperCase()) {
+                case "DAILY" -> "Daily at " + time;
+                case "WEEKLY" -> "Every " + task.getRemindAt().getDayOfWeek().getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.ENGLISH) + " at " + time;
+                default -> "Monthly on day " + (task.getRepeatDay() != null ? task.getRepeatDay() : task.getRemindAt().getDayOfMonth()) + " at " + time;
+            };
+            sb.append("🔄 <b>").append(esc(task.getText())).append("</b>\n")
+                    .append(schedule).append(", next ").append(task.getRemindAt().format(DATE_FORMATTER));
+        }
+        if (task.getSnoozedUntil() != null) {
+            sb.append("\n💤 Snoozed until ").append(task.getSnoozedUntil().format(DATE_FORMATTER));
+        }
+        if (task.getNagIntervalMinutes() != null && task.getNagIntervalMinutes() > 0) {
+            sb.append("\n🔁 Repeats every ").append(task.getNagIntervalMinutes()).append(" min until done");
+        }
+        return sb.toString();
+    }
+
+    private void handleCardAction(String chatId, Long taskId, String action) {
+        switch (action) {
+            case CARD_DONE, CARD_DONE_TODAY -> reminderService.completeOccurrence(userId(), taskId).ifPresent(task -> {
+                if (task.isRecurring()) {
+                    sendMessage(chatId, String.format("✅ Done for now. Next: <b>%s</b>",
+                            task.getRemindAt().format(DATE_FORMATTER)), null, null);
+                } else {
+                    sendMessage(chatId, "✅ Task completed!", null, null);
+                }
+                sendActiveTasks(chatId);
+            });
+            case CARD_DELETE -> {
+                reminderService.deleteById(userId(), taskId);
+                sendMessage(chatId, "🗑 Task deleted.", null, null);
+                sendActiveTasks(chatId);
+            }
+            case CARD_STOP -> {
+                reminderService.finishSeries(userId(), taskId);
+                sendMessage(chatId, "🏁 Series stopped.", null, null);
+                sendActiveTasks(chatId);
+            }
+            case CARD_LATER -> {
+                pendingSnoozeTasks.put(chatId, taskId);
+                userStates.put(chatId, "CUSTOM_SNOOZE");
+                sendMessage(chatId, LATER_PROMPT, backKeyboard(), null);
+            }
+            default -> handleCommand(chatId, action);
+        }
     }
 
     private void showCompleteTaskSelection(String chatId) {
@@ -960,8 +1082,7 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
         if ("CUSTOM".equals(parts[1])) {
             pendingSnoozeTasks.put(chatId, taskId);
             userStates.put(chatId, "CUSTOM_SNOOZE");
-            sendMessage(chatId, "⏱ When? <code>45</code>, <code>18:30</code>, <code>tomorrow 9:00</code>, "
-                    + "<code>fri 10:00</code>, <code>25.12 14:00</code>", null, null);
+            sendMessage(chatId, LATER_PROMPT, null, null);
             return;
         }
 
