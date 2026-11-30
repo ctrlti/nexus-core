@@ -23,6 +23,8 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 class ReminderServiceTest {
 
+    private static final Long USER = 1L;
+
     @Mock
     private ReminderRepository reminderRepository;
 
@@ -40,7 +42,7 @@ class ReminderServiceTest {
     void createNote_shouldSaveNoteWithNoRemindAt() {
         when(reminderRepository.save(any(Reminder.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        Reminder note = reminderService.createNote("Buy milk");
+        Reminder note = reminderService.createNote(USER, "Buy milk");
 
         assertNotNull(note);
         assertEquals("Buy milk", note.getText());
@@ -56,7 +58,7 @@ class ReminderServiceTest {
 
         // Set time 1 hour in the past
         LocalTime pastTime = LocalTime.now().minusHours(1);
-        Reminder reminder = reminderService.createOneTimeReminder("Doctor visit", pastTime);
+        Reminder reminder = reminderService.createOneTimeReminder(USER, "Doctor visit", pastTime);
 
         assertNotNull(reminder.getRemindAt());
         assertTrue(reminder.getRemindAt().isAfter(LocalDateTime.now()));
@@ -103,8 +105,8 @@ class ReminderServiceTest {
 
         // Regular trigger at 09:00, then snoozed for one hour
         reminderService.processTriggeredReminder(reminder, scheduledTime);
-        when(reminderRepository.findById(1L)).thenReturn(Optional.of(reminder));
-        reminderService.snoozeReminder(1L, scheduledTime.plusHours(1));
+        when(reminderRepository.findByIdAndUserId(1L, USER)).thenReturn(Optional.of(reminder));
+        reminderService.snoozeReminder(USER, 1L, scheduledTime.plusHours(1));
 
         assertEquals(scheduledTime.plusDays(1), reminder.getRemindAt());
         assertEquals(scheduledTime.plusHours(1), reminder.getSnoozedUntil());
@@ -135,10 +137,10 @@ class ReminderServiceTest {
         Reminder reminder = new Reminder("Pills", next, "WEEKLY");
         reminder.setNagIntervalMinutes(15);
         reminder.setSnoozedUntil(next.minusHours(20));
-        when(reminderRepository.findById(1L)).thenReturn(Optional.of(reminder));
+        when(reminderRepository.findByIdAndUserId(1L, USER)).thenReturn(Optional.of(reminder));
         when(reminderRepository.save(any(Reminder.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        Reminder done = reminderService.completeOccurrence(1L).orElseThrow();
+        Reminder done = reminderService.completeOccurrence(USER, 1L).orElseThrow();
 
         assertTrue(done.isActive());
         assertEquals(next, done.getRemindAt());
@@ -178,10 +180,10 @@ class ReminderServiceTest {
     void nagAndRemove_shouldBeLogged() {
         Reminder reminder = new Reminder("Call", LocalDateTime.now(), "NONE");
         reminder.setId(9L);
-        when(reminderRepository.findById(9L)).thenReturn(Optional.of(reminder));
+        when(reminderRepository.findByIdAndUserId(9L, USER)).thenReturn(Optional.of(reminder));
 
-        reminderService.setNagMode(9L, 20);
-        reminderService.deleteById(9L);
+        reminderService.setNagMode(USER, 9L, 20);
+        reminderService.deleteById(USER, 9L);
 
         ArgumentCaptor<ReminderEvent> events = ArgumentCaptor.forClass(ReminderEvent.class);
         verify(eventRepository, times(2)).save(events.capture());
@@ -195,9 +197,9 @@ class ReminderServiceTest {
         LocalDateTime snoozedTo = LocalDateTime.of(2026, 12, 1, 9, 0);
         Reminder daily = new Reminder("Pills", LocalDateTime.of(2026, 12, 2, 8, 0), "DAILY");
         daily.setSnoozedUntil(snoozedTo);
-        when(reminderRepository.findById(3L)).thenReturn(Optional.of(daily));
+        when(reminderRepository.findByIdAndUserId(3L, USER)).thenReturn(Optional.of(daily));
 
-        reminderService.enableNag(3L, 30);
+        reminderService.enableNag(USER, 3L, 30);
 
         assertEquals(30, daily.getNagIntervalMinutes());
         assertEquals(snoozedTo, daily.getSnoozedUntil());
@@ -225,9 +227,9 @@ class ReminderServiceTest {
     void createMonthlyReminder_shouldStoreDayAndRejectInvalidDay() {
         when(reminderRepository.save(any(Reminder.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        assertEquals(31, reminderService.createMonthlyReminder("Rent", 31, LocalTime.NOON).getRepeatDay());
-        assertThrows(IllegalArgumentException.class, () -> reminderService.createMonthlyReminder("Rent", 0, LocalTime.NOON));
-        assertThrows(IllegalArgumentException.class, () -> reminderService.createMonthlyReminder("Rent", 32, LocalTime.NOON));
+        assertEquals(31, reminderService.createMonthlyReminder(USER, "Rent", 31, LocalTime.NOON).getRepeatDay());
+        assertThrows(IllegalArgumentException.class, () -> reminderService.createMonthlyReminder(USER, "Rent", 0, LocalTime.NOON));
+        assertThrows(IllegalArgumentException.class, () -> reminderService.createMonthlyReminder(USER, "Rent", 32, LocalTime.NOON));
     }
 
     @Test
@@ -238,9 +240,9 @@ class ReminderServiceTest {
         Reminder note = new Reminder("note", null, "NONE");
         Reminder sooner = new Reminder("sooner", base.plusHours(1), "NONE");
         // Repository returns newest first
-        when(reminderRepository.findByActiveTrueOrderByCreatedAtDesc()).thenReturn(List.of(daily, later, note, sooner));
+        when(reminderRepository.findByUserIdAndActiveTrueOrderByCreatedAtDesc(USER)).thenReturn(List.of(daily, later, note, sooner));
 
-        List<String> texts = reminderService.getActiveInListOrder().stream().map(Reminder::getText).toList();
+        List<String> texts = reminderService.getActiveInListOrder(USER).stream().map(Reminder::getText).toList();
 
         assertEquals(List.of("note", "sooner", "later", "daily"), texts);
     }
@@ -248,19 +250,19 @@ class ReminderServiceTest {
     @Test
     void completeOccurrence_oneTime_shouldDeactivate() {
         Reminder reminder = new Reminder("Call", LocalDateTime.now(), "NONE");
-        when(reminderRepository.findById(1L)).thenReturn(Optional.of(reminder));
+        when(reminderRepository.findByIdAndUserId(1L, USER)).thenReturn(Optional.of(reminder));
         when(reminderRepository.save(any(Reminder.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        assertFalse(reminderService.completeOccurrence(1L).orElseThrow().isActive());
+        assertFalse(reminderService.completeOccurrence(USER, 1L).orElseThrow().isActive());
     }
 
     @Test
     void snoozeReminder_shouldUpdateRemindAtAndKeepActive() {
         Reminder existing = new Reminder("Task", LocalDateTime.now(), "NONE");
-        when(reminderRepository.findById(1L)).thenReturn(Optional.of(existing));
+        when(reminderRepository.findByIdAndUserId(1L, USER)).thenReturn(Optional.of(existing));
 
         LocalDateTime newTime = LocalDateTime.now().plusMinutes(15);
-        reminderService.snoozeReminder(1L, newTime);
+        reminderService.snoozeReminder(USER, 1L, newTime);
 
         assertEquals(newTime, existing.getRemindAt());
         assertTrue(existing.isActive());

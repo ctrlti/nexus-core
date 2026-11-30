@@ -25,7 +25,7 @@ class RepeatDayMigrationTest {
                     + "('rent', TIMESTAMP '2026-12-31 12:00:00', 'MONTHLY'), "
                     + "('pills', TIMESTAMP '2026-12-15 09:00:00', 'DAILY')");
 
-            Flyway.configure().dataSource(URL, "sa", "").load().migrate();
+            Flyway.configure().dataSource(URL, "sa", "").placeholders(java.util.Map.of("owner_chat_id", "42")).load().migrate();
 
             ResultSet rs = statement.executeQuery("SELECT text, repeat_day FROM reminders ORDER BY text");
             assertTrue(rs.next());

@@ -3,6 +3,8 @@ package com.tsimafei.nexus_core.telegram;
 import com.tsimafei.nexus_core.finance.service.FinanceService;
 import com.tsimafei.nexus_core.reminder.domain.Reminder;
 import com.tsimafei.nexus_core.reminder.service.ReminderService;
+import com.tsimafei.nexus_core.user.domain.BotUser;
+import com.tsimafei.nexus_core.user.service.UserService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -33,6 +35,7 @@ import static org.mockito.Mockito.when;
 class NexusTelegramBotTest {
 
     private static final long CHAT_ID = 123456789L;
+    private static final Long USER = 1L;
 
     private ReminderService reminderService;
     private TelegramClient telegramClient;
@@ -42,8 +45,12 @@ class NexusTelegramBotTest {
     void setUp() {
         reminderService = mock(ReminderService.class);
         telegramClient = mock(TelegramClient.class);
-        bot = new NexusTelegramBot("token", String.valueOf(CHAT_ID),
-                mock(FinanceService.class), reminderService, telegramClient);
+        UserService userService = mock(UserService.class);
+        BotUser user = new BotUser(CHAT_ID, "Owner", null, BotUser.Status.ACTIVE);
+        user.setId(USER);
+        when(userService.findByTelegramId(CHAT_ID)).thenReturn(Optional.of(user));
+        when(userService.findById(USER)).thenReturn(Optional.of(user));
+        bot = new NexusTelegramBot("token", mock(FinanceService.class), reminderService, userService, telegramClient);
     }
 
     @Test
@@ -79,7 +86,7 @@ class NexusTelegramBotTest {
 
     @Test
     void taskList_shouldEscapeTaskText() throws Exception {
-        when(reminderService.getActiveInListOrder()).thenReturn(List.of(reminder(1L, "<b>not bold</b> & co")));
+        when(reminderService.getActiveInListOrder(USER)).thenReturn(List.of(reminder(1L, "<b>not bold</b> & co")));
 
         bot.consume(textUpdate("/tasks"));
 
@@ -91,11 +98,11 @@ class NexusTelegramBotTest {
     @Test
     void doneOnRecurringNotification_shouldKeepSeriesAndShowNextTime() throws Exception {
         Reminder daily = new Reminder("Pills", LocalDateTime.of(2026, 8, 30, 9, 0), "DAILY");
-        when(reminderService.completeOccurrence(7L)).thenReturn(Optional.of(daily));
+        when(reminderService.completeOccurrence(USER, 7L)).thenReturn(Optional.of(daily));
 
         bot.consume(callbackUpdate("DONE_TASK_7"));
 
-        verify(reminderService, never()).deleteById(any());
+        verify(reminderService, never()).deleteById(any(), any());
         ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
         verify(telegramClient).execute(sent.capture());
         assertEquals("✅ Done for now. Next: <b>30.08 09:00</b>", sent.getValue().getText());
@@ -103,7 +110,7 @@ class NexusTelegramBotTest {
 
     @Test
     void handlerError_shouldNotEscapeConsume() {
-        when(reminderService.getActiveInListOrder()).thenThrow(new IllegalStateException("db down"));
+        when(reminderService.getActiveInListOrder(USER)).thenThrow(new IllegalStateException("db down"));
 
         assertDoesNotThrow(() -> bot.consume(textUpdate("/tasks")));
     }
@@ -131,7 +138,7 @@ class NexusTelegramBotTest {
         bot.consume(callbackUpdate("SNOOZE_CUSTOM_7"));
         bot.consume(textUpdate("tomorrow 9:00"));
 
-        verify(reminderService).snoozeReminder(7L, LocalDateTime.now().toLocalDate().plusDays(1).atTime(9, 0));
+        verify(reminderService).snoozeReminder(USER, 7L, LocalDateTime.now().toLocalDate().plusDays(1).atTime(9, 0));
         ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
         verify(telegramClient, times(2)).execute(sent.capture());
         var keyboard = (org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup) sent.getValue().getReplyMarkup();
@@ -143,8 +150,26 @@ class NexusTelegramBotTest {
     void repeatButton_shouldEnableNagWithoutMovingTime() {
         bot.consume(callbackUpdate("NAG_30_7"));
 
-        verify(reminderService).enableNag(7L, 30);
-        verify(reminderService, never()).setNagMode(any(), org.mockito.ArgumentMatchers.anyInt());
+        verify(reminderService).enableNag(USER, 7L, 30);
+        verify(reminderService, never()).setNagMode(any(), any(), org.mockito.ArgumentMatchers.anyInt());
+    }
+
+    @Test
+    void unknownChat_shouldGetAccessDeniedAndTouchNothing() throws Exception {
+        bot.consume(textUpdate(999L, "/tasks"));
+
+        verify(reminderService, never()).getActiveInListOrder(any());
+        ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
+        verify(telegramClient).execute(sent.capture());
+        assertEquals("999", sent.getValue().getChatId());
+        assertEquals("Access denied.", sent.getValue().getText());
+    }
+
+    @Test
+    void unknownChatButton_shouldBeIgnored() {
+        bot.consume(callbackUpdate(999L, "REMOVE_TASK_7"));
+
+        verify(reminderService, never()).deleteById(any(), any());
     }
 
     @Test
@@ -160,8 +185,8 @@ class NexusTelegramBotTest {
     void pickFromTaskList_shouldRemoveWholeTask() {
         bot.consume(callbackUpdate("REMOVE_TASK_7"));
 
-        verify(reminderService).deleteById(7L);
-        verify(reminderService, never()).completeOccurrence(any());
+        verify(reminderService).deleteById(USER, 7L);
+        verify(reminderService, never()).completeOccurrence(any(), any());
     }
 
     @Test
@@ -169,7 +194,7 @@ class NexusTelegramBotTest {
         bot.consume(textUpdate("⏰ One-time Reminder"));
         bot.consume(textUpdate("01.01.2020 10:00 Too late"));
 
-        verify(reminderService, never()).createOneTimeReminder(anyString(), any(LocalDateTime.class));
+        verify(reminderService, never()).createOneTimeReminder(any(), anyString(), any(LocalDateTime.class));
         ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
         verify(telegramClient, times(2)).execute(sent.capture());
         assertEquals("⚠️ This time has already passed. Operation canceled.", sent.getValue().getText());
@@ -177,37 +202,37 @@ class NexusTelegramBotTest {
 
     @Test
     void reminderWithDayWord_shouldSplitTimeAndText() {
-        when(reminderService.createOneTimeReminder(anyString(), any(LocalDateTime.class)))
+        when(reminderService.createOneTimeReminder(org.mockito.ArgumentMatchers.eq(USER), anyString(), any(LocalDateTime.class)))
                 .thenAnswer(inv -> new Reminder(inv.getArgument(0), inv.getArgument(1), "NONE"));
 
         bot.consume(textUpdate("⏰ One-time Reminder"));
         bot.consume(textUpdate("завтра 9:00 Gym and sauna"));
 
         ArgumentCaptor<LocalDateTime> at = ArgumentCaptor.forClass(LocalDateTime.class);
-        verify(reminderService).createOneTimeReminder(org.mockito.ArgumentMatchers.eq("Gym and sauna"), at.capture());
+        verify(reminderService).createOneTimeReminder(org.mockito.ArgumentMatchers.eq(USER), org.mockito.ArgumentMatchers.eq("Gym and sauna"), at.capture());
         assertEquals(LocalDateTime.now().toLocalDate().plusDays(1).atTime(9, 0), at.getValue());
     }
 
     @Test
     void relativeReminder_shouldSplitTimeAndText() {
-        when(reminderService.createOneTimeReminder(anyString(), any(LocalDateTime.class)))
+        when(reminderService.createOneTimeReminder(org.mockito.ArgumentMatchers.eq(USER), anyString(), any(LocalDateTime.class)))
                 .thenAnswer(inv -> new Reminder(inv.getArgument(0), inv.getArgument(1), "NONE"));
 
         bot.consume(textUpdate("⏰ One-time Reminder"));
         bot.consume(textUpdate("30m Take the laundry out"));
 
-        verify(reminderService).createOneTimeReminder(org.mockito.ArgumentMatchers.eq("Take the laundry out"), any(LocalDateTime.class));
+        verify(reminderService).createOneTimeReminder(org.mockito.ArgumentMatchers.eq(USER), org.mockito.ArgumentMatchers.eq("Take the laundry out"), any(LocalDateTime.class));
     }
 
     @Test
     void weeklyReminder_shouldAcceptShortRussianDay() {
-        when(reminderService.createWeeklyReminder(anyString(), any(), any()))
+        when(reminderService.createWeeklyReminder(org.mockito.ArgumentMatchers.eq(USER), anyString(), any(), any()))
                 .thenAnswer(inv -> new Reminder(inv.getArgument(0), LocalDateTime.of(2026, 12, 7, 10, 0), "WEEKLY"));
 
         bot.consume(textUpdate("🔄 Weekly Reminder"));
         bot.consume(textUpdate("пн 9:30 Team sync"));
 
-        verify(reminderService).createWeeklyReminder("Team sync", java.time.DayOfWeek.MONDAY, java.time.LocalTime.of(9, 30));
+        verify(reminderService).createWeeklyReminder(USER, "Team sync", java.time.DayOfWeek.MONDAY, java.time.LocalTime.of(9, 30));
     }
 
     @Test
@@ -215,24 +240,24 @@ class NexusTelegramBotTest {
         bot.consume(textUpdate("⏰ One-time Reminder"));
         bot.consume(textUpdate("25.12 10:00"));
 
-        verify(reminderService, never()).createOneTimeReminder(anyString(), any(LocalDateTime.class));
+        verify(reminderService, never()).createOneTimeReminder(any(), anyString(), any(LocalDateTime.class));
     }
 
     @Test
     void reminderWithDate_shouldKeepFullText() {
-        when(reminderService.createOneTimeReminder(anyString(), any(LocalDateTime.class)))
+        when(reminderService.createOneTimeReminder(org.mockito.ArgumentMatchers.eq(USER), anyString(), any(LocalDateTime.class)))
                 .thenAnswer(inv -> new Reminder(inv.getArgument(0), inv.getArgument(1), "NONE"));
 
         bot.consume(textUpdate("⏰ One-time Reminder"));
         bot.consume(textUpdate("31.12.2099  23:59  Call  mom"));
 
-        verify(reminderService).createOneTimeReminder("Call  mom", LocalDateTime.of(2099, 12, 31, 23, 59));
+        verify(reminderService).createOneTimeReminder(USER, "Call  mom", LocalDateTime.of(2099, 12, 31, 23, 59));
     }
 
     @Test
     void taskList_shouldKeepLayout() throws Exception {
         LocalDateTime at = LocalDateTime.of(2026, 12, 1, 9, 0);
-        when(reminderService.getActiveInListOrder()).thenReturn(List.of(
+        when(reminderService.getActiveInListOrder(USER)).thenReturn(List.of(
                 new Reminder("Milk", null, "NONE"),
                 new Reminder("Dentist", at, "NONE"),
                 new Reminder("Pills", at, "DAILY")));
@@ -256,12 +281,12 @@ class NexusTelegramBotTest {
 
     @Test
     void doneCommand_shouldUseListNumberNotId() throws Exception {
-        when(reminderService.getActiveInListOrder())
+        when(reminderService.getActiveInListOrder(USER))
                 .thenReturn(List.of(reminder(40L, "first"), reminder(17L, "second")));
 
         bot.consume(textUpdate("/done 2"));
 
-        verify(reminderService).deleteById(17L);
+        verify(reminderService).deleteById(USER, 17L);
         ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
         verify(telegramClient).execute(sent.capture());
         assertEquals("✅ Task #2 completed: second", sent.getValue().getText());
@@ -269,19 +294,23 @@ class NexusTelegramBotTest {
 
     @Test
     void doneCommand_withUnknownNumber_shouldDeleteNothing() throws Exception {
-        when(reminderService.getActiveInListOrder()).thenReturn(List.of(reminder(40L, "first")));
+        when(reminderService.getActiveInListOrder(USER)).thenReturn(List.of(reminder(40L, "first")));
 
         bot.consume(textUpdate("/done 17"));
 
-        verify(reminderService, never()).deleteById(any());
+        verify(reminderService, never()).deleteById(any(), any());
         ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
         verify(telegramClient).execute(sent.capture());
         assertEquals("No task #17 in /tasks.", sent.getValue().getText());
     }
 
     private static Update callbackUpdate(String data) {
+        return callbackUpdate(CHAT_ID, data);
+    }
+
+    private static Update callbackUpdate(long chatId, String data) {
         Message message = new Message();
-        message.setChat(Chat.builder().id(CHAT_ID).type("private").build());
+        message.setChat(Chat.builder().id(chatId).type("private").build());
 
         CallbackQuery query = new CallbackQuery();
         query.setId("cb-1");
@@ -296,6 +325,7 @@ class NexusTelegramBotTest {
     private static Reminder reminder(Long id, String text) {
         Reminder reminder = new Reminder(text, LocalDateTime.now().minusMinutes(1), "NONE");
         reminder.setId(id);
+        reminder.setUserId(USER);
         return reminder;
     }
 
@@ -304,7 +334,7 @@ class NexusTelegramBotTest {
         bot.consume(textUpdate("📌 Add Note"));
         bot.consume(textUpdate("⬅️ Main Menu"));
 
-        verify(reminderService, never()).createNote(anyString());
+        verify(reminderService, never()).createNote(any(), anyString());
     }
 
     @Test
@@ -312,7 +342,7 @@ class NexusTelegramBotTest {
         bot.consume(textUpdate("📌 Add Note"));
         bot.consume(textUpdate("/tasks"));
 
-        verify(reminderService, never()).createNote(anyString());
+        verify(reminderService, never()).createNote(any(), anyString());
     }
 
     @Test
@@ -320,7 +350,7 @@ class NexusTelegramBotTest {
         bot.consume(textUpdate("📌 Add Note"));
         bot.consume(textUpdate("Buy milk"));
 
-        verify(reminderService).createNote("Buy milk");
+        verify(reminderService).createNote(USER, "Buy milk");
     }
 
     @Test
@@ -329,12 +359,16 @@ class NexusTelegramBotTest {
         bot.consume(textUpdate("⬅️ Main Menu"));
         bot.consume(textUpdate("Buy milk"));
 
-        verify(reminderService, never()).createNote(anyString());
+        verify(reminderService, never()).createNote(any(), anyString());
     }
 
     private static Update textUpdate(String text) {
+        return textUpdate(CHAT_ID, text);
+    }
+
+    private static Update textUpdate(long chatId, String text) {
         Message message = new Message();
-        message.setChat(Chat.builder().id(CHAT_ID).type("private").build());
+        message.setChat(Chat.builder().id(chatId).type("private").build());
         message.setText(text);
 
         Update update = new Update();

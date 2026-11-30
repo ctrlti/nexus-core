@@ -1,6 +1,8 @@
 package com.tsimafei.nexus_core.reminder.repository;
 
 import com.tsimafei.nexus_core.reminder.domain.Reminder;
+import com.tsimafei.nexus_core.user.domain.BotUser;
+import com.tsimafei.nexus_core.user.repository.BotUserRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -23,6 +25,9 @@ class ReminderRepositoryTest {
     @Autowired
     private ReminderRepository reminderRepository;
 
+    @Autowired
+    private BotUserRepository userRepository;
+
     @Test
     void findDueReminders_shouldIncludeSnoozedRecurring() {
         LocalDateTime now = LocalDateTime.of(2026, 8, 29, 10, 0);
@@ -34,9 +39,11 @@ class ReminderRepositoryTest {
         later.setSnoozedUntil(now.plusMinutes(5));
         Reminder inactive = new Reminder("inactive", now.minusMinutes(1), "NONE");
         inactive.setActive(false);
+        Long owner = userRepository.findByTelegramId(123456789L).orElseThrow().getId();
+        List.of(snoozed, regular, later, inactive).forEach(r -> r.setUserId(owner));
         reminderRepository.saveAll(List.of(snoozed, regular, later, inactive));
 
-        List<String> due = reminderRepository.findDueReminders(now).stream()
+        List<String> due = reminderRepository.findDueReminders(now, BotUser.Status.ACTIVE).stream()
                 .map(Reminder::getText)
                 .sorted()
                 .toList();

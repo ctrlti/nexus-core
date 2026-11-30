@@ -36,17 +36,21 @@ public class FinanceService {
         this.exchangeRateService = exchangeRateService;
     }
 
-    public List<Account> getAllAccounts() {
-        return accountRepository.findAll();
+    public List<Account> getAllAccounts(Long userId) {
+        return accountRepository.findByUserIdOrderByIdAsc(userId);
+    }
+
+    private Account findAccount(Long userId, String name, String label) {
+        return accountRepository.findByUserIdAndName(userId, name)
+                .orElseThrow(() -> new IllegalArgumentException(label + " not found: " + name));
     }
 
     @Transactional
-    public Transaction addTransaction(String accountName, BigDecimal amount, String type, String comment) {
+    public Transaction addTransaction(Long userId, String accountName, BigDecimal amount, String type, String comment) {
         if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
             throw new IllegalArgumentException("Amount must be positive");
         }
-        Account account = accountRepository.findByName(accountName)
-                .orElseThrow(() -> new IllegalArgumentException("Account not found: " + accountName));
+        Account account = findAccount(userId, accountName, "Account");
 
         // Every transaction goes to "Other" until categories can be picked
         Category category = categoryRepository.findByNameIgnoreCase("Other")
@@ -70,16 +74,16 @@ public class FinanceService {
         return transactionRepository.save(transaction);
     }
 
-    public List<Transaction> getRecentTransactions() {
-        return transactionRepository.findTop10WithAccount();
+    public List<Transaction> getRecentTransactions(Long userId) {
+        return transactionRepository.findTop10ForUser(userId);
     }
 
-    public BigDecimal getTotalInPln() {
+    public BigDecimal getTotalInPln(Long userId) {
         BigDecimal totalPln = BigDecimal.ZERO;
         // One rate request per currency, PLN rate is 1
         Map<String, BigDecimal> rates = new HashMap<>();
 
-        for (Account account : accountRepository.findAll()) {
+        for (Account account : accountRepository.findByUserIdOrderByIdAsc(userId)) {
             String currency = account.getCurrency().toUpperCase();
             BigDecimal rate = rates.computeIfAbsent(currency, exchangeRateService::getRate);
             totalPln = totalPln.add(account.getBalance().multiply(rate));
@@ -89,7 +93,7 @@ public class FinanceService {
     }
 
     @Transactional
-    public void transfer(String fromAccountName, String toAccountName, BigDecimal amount, String note) {
+    public void transfer(Long userId, String fromAccountName, String toAccountName, BigDecimal amount, String note) {
         if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
             throw new IllegalArgumentException("Transfer amount must be positive");
         }
@@ -98,11 +102,8 @@ public class FinanceService {
             throw new IllegalArgumentException("Cannot transfer to the same account");
         }
 
-        Account fromAccount = accountRepository.findByName(fromAccountName)
-                .orElseThrow(() -> new IllegalArgumentException("Source account not found: " + fromAccountName));
-
-        Account toAccount = accountRepository.findByName(toAccountName)
-                .orElseThrow(() -> new IllegalArgumentException("Target account not found: " + toAccountName));
+        Account fromAccount = findAccount(userId, fromAccountName, "Source account");
+        Account toAccount = findAccount(userId, toAccountName, "Target account");
 
         if (!fromAccount.getCurrency().equalsIgnoreCase(toAccount.getCurrency())) {
             throw new IllegalArgumentException("Cross-currency transfer is not supported");
@@ -132,8 +133,8 @@ public class FinanceService {
     }
 
     @Transactional
-    public Account createAccount(String name, String currency, String type) {
-        if (accountRepository.findByName(name).isPresent()) {
+    public Account createAccount(Long userId, String name, String currency, String type) {
+        if (accountRepository.findByUserIdAndName(userId, name).isPresent()) {
             throw new IllegalArgumentException("Account with name '" + name + "' already exists.");
         }
         String accountType = type.toUpperCase();
@@ -142,6 +143,7 @@ public class FinanceService {
         }
 
         Account account = new Account();
+        account.setUserId(userId);
         account.setName(name);
         account.setCurrency(currency.toUpperCase());
         account.setType(accountType);

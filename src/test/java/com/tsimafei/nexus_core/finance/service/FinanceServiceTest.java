@@ -23,6 +23,8 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 class FinanceServiceTest {
 
+    private static final Long USER = 1L;
+
     @Mock
     private AccountRepository accountRepository;
 
@@ -58,10 +60,10 @@ class FinanceServiceTest {
     @Test
     void addTransaction_income_shouldIncreaseBalance() {
         Account account = createAccount("Main", "PLN", BigDecimal.valueOf(100.00));
-        when(accountRepository.findByName("Main")).thenReturn(Optional.of(account));
+        when(accountRepository.findByUserIdAndName(USER, "Main")).thenReturn(Optional.of(account));
         when(transactionRepository.save(any(Transaction.class))).thenAnswer(i -> i.getArgument(0));
 
-        financeService.addTransaction("Main", BigDecimal.valueOf(50.00), "INCOME", "Salary bonus");
+        financeService.addTransaction(USER, "Main", BigDecimal.valueOf(50.00), "INCOME", "Salary bonus");
 
         assertEquals(BigDecimal.valueOf(150.00), account.getBalance());
         verify(accountRepository).save(account);
@@ -71,10 +73,10 @@ class FinanceServiceTest {
     @Test
     void addTransaction_expense_shouldDecreaseBalance() {
         Account account = createAccount("Main", "PLN", BigDecimal.valueOf(100.00));
-        when(accountRepository.findByName("Main")).thenReturn(Optional.of(account));
+        when(accountRepository.findByUserIdAndName(USER, "Main")).thenReturn(Optional.of(account));
         when(transactionRepository.save(any(Transaction.class))).thenAnswer(i -> i.getArgument(0));
 
-        financeService.addTransaction("Main", BigDecimal.valueOf(30.00), "EXPENSE", "Groceries");
+        financeService.addTransaction(USER, "Main", BigDecimal.valueOf(30.00), "EXPENSE", "Groceries");
 
         assertEquals(BigDecimal.valueOf(70.00), account.getBalance());
         verify(accountRepository).save(account);
@@ -83,10 +85,10 @@ class FinanceServiceTest {
 
     @Test
     void addTransaction_accountNotFound_shouldThrowException() {
-        when(accountRepository.findByName("Unknown")).thenReturn(Optional.empty());
+        when(accountRepository.findByUserIdAndName(USER, "Unknown")).thenReturn(Optional.empty());
 
         assertThrows(IllegalArgumentException.class, () ->
-                financeService.addTransaction("Unknown", BigDecimal.TEN, "EXPENSE", "Test")
+                financeService.addTransaction(USER, "Unknown", BigDecimal.TEN, "EXPENSE", "Test")
         );
 
         verify(transactionRepository, never()).save(any());
@@ -97,10 +99,10 @@ class FinanceServiceTest {
         Account from = createAccount("Card", "PLN", BigDecimal.valueOf(500.00));
         Account to = createAccount("Cash", "PLN", BigDecimal.valueOf(100.00));
 
-        when(accountRepository.findByName("Card")).thenReturn(Optional.of(from));
-        when(accountRepository.findByName("Cash")).thenReturn(Optional.of(to));
+        when(accountRepository.findByUserIdAndName(USER, "Card")).thenReturn(Optional.of(from));
+        when(accountRepository.findByUserIdAndName(USER, "Cash")).thenReturn(Optional.of(to));
 
-        financeService.transfer("Card", "Cash", BigDecimal.valueOf(200.00), "ATM withdrawal");
+        financeService.transfer(USER, "Card", "Cash", BigDecimal.valueOf(200.00), "ATM withdrawal");
 
         assertEquals(BigDecimal.valueOf(300.00), from.getBalance());
         assertEquals(BigDecimal.valueOf(300.00), to.getBalance());
@@ -113,10 +115,10 @@ class FinanceServiceTest {
     void transfer_shouldSaveNoteOnBothTransactions() {
         Account from = createAccount("Card", "PLN", BigDecimal.valueOf(500.00));
         Account to = createAccount("Cash", "PLN", BigDecimal.valueOf(100.00));
-        when(accountRepository.findByName("Card")).thenReturn(Optional.of(from));
-        when(accountRepository.findByName("Cash")).thenReturn(Optional.of(to));
+        when(accountRepository.findByUserIdAndName(USER, "Card")).thenReturn(Optional.of(from));
+        when(accountRepository.findByUserIdAndName(USER, "Cash")).thenReturn(Optional.of(to));
 
-        financeService.transfer("Card", "Cash", BigDecimal.valueOf(200.00), " ATM withdrawal ");
+        financeService.transfer(USER, "Card", "Cash", BigDecimal.valueOf(200.00), " ATM withdrawal ");
 
         ArgumentCaptor<Transaction> saved = ArgumentCaptor.forClass(Transaction.class);
         verify(transactionRepository, times(2)).save(saved.capture());
@@ -128,10 +130,10 @@ class FinanceServiceTest {
     void transfer_withoutNote_shouldLeaveCommentEmpty() {
         Account from = createAccount("Card", "PLN", BigDecimal.valueOf(500.00));
         Account to = createAccount("Cash", "PLN", BigDecimal.valueOf(100.00));
-        when(accountRepository.findByName("Card")).thenReturn(Optional.of(from));
-        when(accountRepository.findByName("Cash")).thenReturn(Optional.of(to));
+        when(accountRepository.findByUserIdAndName(USER, "Card")).thenReturn(Optional.of(from));
+        when(accountRepository.findByUserIdAndName(USER, "Cash")).thenReturn(Optional.of(to));
 
-        financeService.transfer("Card", "Cash", BigDecimal.TEN, "");
+        financeService.transfer(USER, "Card", "Cash", BigDecimal.TEN, "");
 
         ArgumentCaptor<Transaction> saved = ArgumentCaptor.forClass(Transaction.class);
         verify(transactionRepository, times(2)).save(saved.capture());
@@ -140,7 +142,7 @@ class FinanceServiceTest {
 
     @Test
     void getTotalInPln_shouldIncludeAllCurrencies() {
-        when(accountRepository.findAll()).thenReturn(List.of(
+        when(accountRepository.findByUserIdOrderByIdAsc(USER)).thenReturn(List.of(
                 createAccount("PLN Card", "PLN", new BigDecimal("100.00")),
                 createAccount("USD Cash", "USD", new BigDecimal("10.00")),
                 createAccount("USD Card", "USD", new BigDecimal("5.00")),
@@ -150,25 +152,25 @@ class FinanceServiceTest {
         when(nbpExchangeRateService.getRate("EUR")).thenReturn(new BigDecimal("4.30"));
 
         // 100 + 15 * 4.00 + 2 * 4.30
-        assertEquals(new BigDecimal("168.60"), financeService.getTotalInPln());
+        assertEquals(new BigDecimal("168.60"), financeService.getTotalInPln(USER));
         verify(nbpExchangeRateService, times(1)).getRate("USD");
     }
 
     @Test
     void addTransaction_nonPositiveAmount_shouldThrow() {
         assertThrows(IllegalArgumentException.class,
-                () -> financeService.addTransaction("Main", BigDecimal.ZERO, "EXPENSE", ""));
+                () -> financeService.addTransaction(USER, "Main", BigDecimal.ZERO, "EXPENSE", ""));
         assertThrows(IllegalArgumentException.class,
-                () -> financeService.addTransaction("Main", new BigDecimal("-5"), "EXPENSE", ""));
+                () -> financeService.addTransaction(USER, "Main", new BigDecimal("-5"), "EXPENSE", ""));
         verify(accountRepository, never()).save(any());
     }
 
     @Test
     void createAccount_shouldSetType() {
-        when(accountRepository.findByName("PLN Cash")).thenReturn(Optional.empty());
+        when(accountRepository.findByUserIdAndName(USER, "PLN Cash")).thenReturn(Optional.empty());
         when(accountRepository.save(any(Account.class))).thenAnswer(i -> i.getArgument(0));
 
-        Account account = financeService.createAccount("PLN Cash", "pln", "cash");
+        Account account = financeService.createAccount(USER, "PLN Cash", "pln", "cash");
 
         assertEquals("CASH", account.getType());
         assertEquals("PLN", account.getCurrency());
@@ -177,9 +179,9 @@ class FinanceServiceTest {
 
     @Test
     void createAccount_unknownType_shouldThrow() {
-        when(accountRepository.findByName("X")).thenReturn(Optional.empty());
+        when(accountRepository.findByUserIdAndName(USER, "X")).thenReturn(Optional.empty());
 
-        assertThrows(IllegalArgumentException.class, () -> financeService.createAccount("X", "PLN", "crypto"));
+        assertThrows(IllegalArgumentException.class, () -> financeService.createAccount(USER, "X", "PLN", "crypto"));
         verify(accountRepository, never()).save(any());
     }
 
@@ -188,11 +190,11 @@ class FinanceServiceTest {
         Account from = createAccount("Card PLN", "PLN", BigDecimal.valueOf(500.00));
         Account to = createAccount("Cash USD", "USD", BigDecimal.valueOf(100.00));
 
-        when(accountRepository.findByName("Card PLN")).thenReturn(Optional.of(from));
-        when(accountRepository.findByName("Cash USD")).thenReturn(Optional.of(to));
+        when(accountRepository.findByUserIdAndName(USER, "Card PLN")).thenReturn(Optional.of(from));
+        when(accountRepository.findByUserIdAndName(USER, "Cash USD")).thenReturn(Optional.of(to));
 
         assertThrows(IllegalArgumentException.class, () ->
-                financeService.transfer("Card PLN", "Cash USD", BigDecimal.valueOf(50.00), "Exchange")
+                financeService.transfer(USER, "Card PLN", "Cash USD", BigDecimal.valueOf(50.00), "Exchange")
         );
 
         verify(transactionRepository, never()).save(any());

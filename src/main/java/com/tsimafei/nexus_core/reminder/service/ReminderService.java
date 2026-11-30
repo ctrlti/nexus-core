@@ -4,6 +4,7 @@ import com.tsimafei.nexus_core.reminder.domain.Reminder;
 import com.tsimafei.nexus_core.reminder.domain.ReminderEvent;
 import com.tsimafei.nexus_core.reminder.repository.ReminderEventRepository;
 import com.tsimafei.nexus_core.reminder.repository.ReminderRepository;
+import com.tsimafei.nexus_core.user.domain.BotUser;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -28,7 +29,8 @@ public class ReminderService {
         this.eventRepository = eventRepository;
     }
 
-    private Reminder create(Reminder reminder) {
+    private Reminder create(Long userId, Reminder reminder) {
+        reminder.setUserId(userId);
         Reminder saved = reminderRepository.save(reminder);
         log(saved, ReminderEvent.Type.CREATED, LocalDateTime.now(), saved.getRemindAt(), null);
         return saved;
@@ -39,31 +41,31 @@ public class ReminderService {
     }
 
     @Transactional
-    public Reminder createNote(String text) {
-        return create(new Reminder(text, null, "NONE"));
+    public Reminder createNote(Long userId, String text) {
+        return create(userId, new Reminder(text, null, "NONE"));
     }
 
     @Transactional
-    public Reminder createOneTimeReminder(String text, LocalTime time) {
+    public Reminder createOneTimeReminder(Long userId, String text, LocalTime time) {
         LocalDateTime remindAt = LocalDateTime.of(LocalDate.now(), time);
         // if time already passed today, schedule for tomorrow
         if (remindAt.isBefore(LocalDateTime.now())) {
             remindAt = remindAt.plusDays(1);
         }
-        return create(new Reminder(text, remindAt, "NONE"));
+        return create(userId, new Reminder(text, remindAt, "NONE"));
     }
 
     @Transactional
-    public Reminder createDailyReminder(String text, LocalTime time) {
+    public Reminder createDailyReminder(Long userId, String text, LocalTime time) {
         LocalDateTime remindAt = LocalDateTime.of(LocalDate.now(), time);
         if (remindAt.isBefore(LocalDateTime.now())) {
             remindAt = remindAt.plusDays(1);
         }
-        return create(new Reminder(text, remindAt, "DAILY"));
+        return create(userId, new Reminder(text, remindAt, "DAILY"));
     }
 
     @Transactional
-    public Reminder createMonthlyReminder(String text, int dayOfMonth, LocalTime time) {
+    public Reminder createMonthlyReminder(Long userId, String text, int dayOfMonth, LocalTime time) {
         if (dayOfMonth < 1 || dayOfMonth > 31) {
             throw new IllegalArgumentException("Day of month must be 1-31: " + dayOfMonth);
         }
@@ -79,21 +81,21 @@ public class ReminderService {
 
         Reminder reminder = new Reminder(text, remindAt, "MONTHLY");
         reminder.setRepeatDay(dayOfMonth);
-        return create(reminder);
+        return create(userId, reminder);
     }
 
-    public List<Reminder> getAllActive() {
-        return reminderRepository.findByActiveTrueOrderByCreatedAtDesc();
+    public List<Reminder> getAllActive(Long userId) {
+        return reminderRepository.findByUserIdAndActiveTrueOrderByCreatedAtDesc(userId);
     }
 
     // Order shown in the task list, #1 is the first element:
     // notes (newest first), then one-time reminders (soonest first), then recurring ones
-    public List<Reminder> getActiveInListOrder() {
+    public List<Reminder> getActiveInListOrder(Long userId) {
         List<Reminder> notes = new ArrayList<>();
         List<Reminder> upcoming = new ArrayList<>();
         List<Reminder> recurring = new ArrayList<>();
 
-        for (Reminder task : getAllActive()) {
+        for (Reminder task : getAllActive(userId)) {
             if (task.getRemindAt() == null) {
                 notes.add(task);
             } else if (!task.isRecurring()) {
@@ -111,12 +113,12 @@ public class ReminderService {
     }
 
     public List<Reminder> getDueReminders() {
-        return reminderRepository.findDueReminders(LocalDateTime.now());
+        return reminderRepository.findDueReminders(LocalDateTime.now(), BotUser.Status.ACTIVE);
     }
 
     @Transactional
-    public Reminder createOneTimeReminder(String text, LocalDateTime remindAt) {
-        return create(new Reminder(text, remindAt, "NONE"));
+    public Reminder createOneTimeReminder(Long userId, String text, LocalDateTime remindAt) {
+        return create(userId, new Reminder(text, remindAt, "NONE"));
     }
 
     @Transactional
@@ -168,8 +170,8 @@ public class ReminderService {
     }
 
     @Transactional
-    public void setNagMode(Long id, int minutes) {
-        reminderRepository.findById(id).ifPresent(reminder -> {
+    public void setNagMode(Long userId, Long id, int minutes) {
+        reminderRepository.findByIdAndUserId(id, userId).ifPresent(reminder -> {
             reminder.setNagIntervalMinutes(minutes);
             LocalDateTime firstNag = LocalDateTime.now().plusMinutes(minutes);
             if (reminder.isRecurring()) {
@@ -185,11 +187,11 @@ public class ReminderService {
 
     // Repeat every N minutes after the next trigger, until Done; the next trigger time stays as it is
     @Transactional
-    public void enableNag(Long id, int minutes) {
+    public void enableNag(Long userId, Long id, int minutes) {
         if (minutes <= 0) {
             throw new IllegalArgumentException("Interval must be positive");
         }
-        reminderRepository.findById(id).ifPresent(reminder -> {
+        reminderRepository.findByIdAndUserId(id, userId).ifPresent(reminder -> {
             reminder.setNagIntervalMinutes(minutes);
             reminderRepository.save(reminder);
             log(reminder, ReminderEvent.Type.NAG_ON, LocalDateTime.now(), null, minutes);
@@ -201,8 +203,8 @@ public class ReminderService {
      * occurrence and keeps its schedule; anything else is completed.
      */
     @Transactional
-    public Optional<Reminder> completeOccurrence(Long id) {
-        return reminderRepository.findById(id).map(reminder -> {
+    public Optional<Reminder> completeOccurrence(Long userId, Long id) {
+        return reminderRepository.findByIdAndUserId(id, userId).map(reminder -> {
             reminder.setNagIntervalMinutes(null);
             reminder.setSnoozedUntil(null);
             if (!reminder.isRecurring()) {
@@ -214,8 +216,8 @@ public class ReminderService {
     }
 
     @Transactional
-    public boolean deleteById(Long id) {
-        return reminderRepository.findById(id).map(r -> {
+    public boolean deleteById(Long userId, Long id) {
+        return reminderRepository.findByIdAndUserId(id, userId).map(r -> {
             r.setActive(false);
             reminderRepository.save(r);
             log(r, ReminderEvent.Type.REMOVED, LocalDateTime.now(), null, null);
@@ -224,7 +226,7 @@ public class ReminderService {
     }
 
     @Transactional
-    public Reminder createWeeklyReminder(String text, DayOfWeek dayOfWeek, LocalTime time) {
+    public Reminder createWeeklyReminder(Long userId, String text, DayOfWeek dayOfWeek, LocalTime time) {
         LocalDate today = LocalDate.now();
         // find next occurrence of the day of week
         LocalDate targetDate = today.with(TemporalAdjusters.nextOrSame(dayOfWeek));
@@ -235,12 +237,12 @@ public class ReminderService {
             remindAt = remindAt.plusWeeks(1);
         }
 
-        return create(new Reminder(text, remindAt, "WEEKLY"));
+        return create(userId, new Reminder(text, remindAt, "WEEKLY"));
     }
 
     @Transactional
-    public void snoozeReminder(Long id, LocalDateTime newRemindAt) {
-        reminderRepository.findById(id).ifPresent(reminder -> {
+    public void snoozeReminder(Long userId, Long id, LocalDateTime newRemindAt) {
+        reminderRepository.findByIdAndUserId(id, userId).ifPresent(reminder -> {
             if (reminder.isRecurring()) {
                 reminder.setSnoozedUntil(newRemindAt);
             } else {

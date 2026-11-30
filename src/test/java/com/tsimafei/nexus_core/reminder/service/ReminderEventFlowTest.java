@@ -3,6 +3,7 @@ package com.tsimafei.nexus_core.reminder.service;
 import com.tsimafei.nexus_core.reminder.domain.Reminder;
 import com.tsimafei.nexus_core.reminder.domain.ReminderEvent;
 import com.tsimafei.nexus_core.reminder.repository.ReminderEventRepository;
+import com.tsimafei.nexus_core.user.repository.BotUserRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -31,18 +32,26 @@ class ReminderEventFlowTest {
     @Autowired
     private ReminderEventRepository eventRepository;
 
+    @Autowired
+    private BotUserRepository userRepository;
+
+    // Created by migration V8 from the owner_chat_id placeholder
+    private Long owner() {
+        return userRepository.findByTelegramId(123456789L).orElseThrow().getId();
+    }
+
     @Test
     void dailyReminder_lifeCycle_shouldBeLoggedInOrder() {
-        Reminder daily = reminderService.createDailyReminder("Pills", LocalTime.of(9, 0));
+        Reminder daily = reminderService.createDailyReminder(owner(), "Pills", LocalTime.of(9, 0));
         LocalDateTime due = daily.getRemindAt();
 
         // Event times come from the clock, so the trigger uses the real "now" as the scheduler does
         reminderService.processTriggeredReminder(daily, LocalDateTime.now());
         LocalDateTime snoozeTo = due.plusMinutes(15);
-        reminderService.snoozeReminder(daily.getId(), snoozeTo);
-        reminderService.setNagMode(daily.getId(), 10);
-        reminderService.completeOccurrence(daily.getId());
-        reminderService.deleteById(daily.getId());
+        reminderService.snoozeReminder(owner(), daily.getId(), snoozeTo);
+        reminderService.setNagMode(owner(), daily.getId(), 10);
+        reminderService.completeOccurrence(owner(), daily.getId());
+        reminderService.deleteById(owner(), daily.getId());
 
         List<ReminderEvent> events = eventRepository.findByReminderIdOrderByEventAtAscIdAsc(daily.getId());
         assertEquals(List.of(
@@ -62,7 +71,7 @@ class ReminderEventFlowTest {
 
     @Test
     void note_shouldBeLoggedWithoutTargetTime() {
-        Reminder note = reminderService.createNote("Milk");
+        Reminder note = reminderService.createNote(owner(), "Milk");
 
         List<ReminderEvent> events = eventRepository.findByReminderIdOrderByEventAtAscIdAsc(note.getId());
         assertEquals(1, events.size());
