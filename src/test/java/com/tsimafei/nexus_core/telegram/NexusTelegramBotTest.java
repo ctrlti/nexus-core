@@ -91,6 +91,33 @@ class NexusTelegramBotTest {
     }
 
     @Test
+    void dueReminder_refusedByTelegram_shouldNotBeRetried() throws Exception {
+        Reminder reminder = reminder(1L, "Call doctor");
+        when(reminderService.getDueReminders()).thenReturn(List.of(reminder));
+        org.telegram.telegrambots.meta.exceptions.TelegramApiRequestException refused =
+                mock(org.telegram.telegrambots.meta.exceptions.TelegramApiRequestException.class);
+        when(refused.getErrorCode()).thenReturn(403);
+        when(telegramClient.execute(any(SendMessage.class))).thenThrow(refused);
+
+        bot.checkAndSendReminders();
+
+        verify(reminderService).processTriggeredReminder(reminder);
+    }
+
+    @Test
+    void dueReminder_withHugeText_shouldFitTelegramLimit() throws Exception {
+        Reminder reminder = reminder(1L, "x".repeat(10_000));
+        when(reminderService.getDueReminders()).thenReturn(List.of(reminder));
+
+        bot.checkAndSendReminders();
+
+        ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
+        verify(telegramClient).execute(sent.capture());
+        assertTrue(sent.getValue().getText().length() <= 4096);
+        assertTrue(sent.getValue().getText().endsWith("…"));
+    }
+
+    @Test
     void taskList_shouldEscapeTaskText() throws Exception {
         when(reminderService.getActiveInListOrder(USER)).thenReturn(List.of(reminder(1L, "<b>not bold</b> & co")));
 

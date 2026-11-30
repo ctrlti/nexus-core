@@ -34,6 +34,7 @@ import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKe
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardRow;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.KeyboardRow;
 import org.telegram.telegrambots.meta.exceptions.TelegramApiException;
+import org.telegram.telegrambots.meta.exceptions.TelegramApiRequestException;
 import org.telegram.telegrambots.meta.generics.TelegramClient;
 
 import java.math.BigDecimal;
@@ -168,15 +169,46 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
     public void checkAndSendReminders() {
         List<Reminder> dueReminders = reminderService.getDueReminders();
         for (Reminder reminder : dueReminders) {
-            String text = String.format("🔔 <b>Reminder:</b>\n\n%s", esc(reminder.getText()));
-            InlineKeyboardMarkup snoozeMarkup = buildSnoozeKeyboard(reminder.getId());
-            // Not sent: keep it due, the next run retries
             String chatId = userService.findById(reminder.getUserId())
                     .map(user -> user.getTelegramId().toString())
                     .orElse(null);
-            if (chatId != null && sendMessage(chatId, text, null, snoozeMarkup)) {
+            // Not sent: keep it due, the next run retries
+            if (chatId != null && sendReminder(chatId, reminder)) {
                 reminderService.processTriggeredReminder(reminder);
             }
+        }
+    }
+
+    // Telegram allows 4096 characters per message
+    private static final int MAX_REMINDER_TEXT = 3500;
+
+    // True when the reminder is done with: sent, or refused by Telegram for good (retrying would not help)
+    private boolean sendReminder(String chatId, Reminder reminder) {
+        String body = reminder.getText();
+        if (body.length() > MAX_REMINDER_TEXT) {
+            body = body.substring(0, MAX_REMINDER_TEXT) + "…";
+        }
+        SendMessage message = SendMessage.builder()
+                .chatId(chatId)
+                .text(String.format("🔔 <b>Reminder:</b>\n\n%s", esc(body)))
+                .parseMode("HTML")
+                .replyMarkup(buildSnoozeKeyboard(reminder.getId()))
+                .build();
+        try {
+            telegramClient.execute(message);
+            return true;
+        } catch (TelegramApiRequestException e) {
+            Integer code = e.getErrorCode();
+            if (code != null && (code == 400 || code == 403)) {
+                // 400: Telegram rejects the message, 403: the user blocked the bot
+                log.warn("Reminder {} refused by Telegram ({}), not retrying: {}", reminder.getId(), code, e.getApiResponse());
+                return true;
+            }
+            log.error("Failed to send reminder {}", reminder.getId(), e);
+            return false;
+        } catch (TelegramApiException e) {
+            log.error("Failed to send reminder {}", reminder.getId(), e);
+            return false;
         }
     }
 
