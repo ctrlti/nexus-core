@@ -16,6 +16,7 @@ import org.telegram.telegrambots.client.okhttp.OkHttpTelegramClient;
 import org.telegram.telegrambots.longpolling.interfaces.LongPollingUpdateConsumer;
 import org.telegram.telegrambots.longpolling.starter.SpringLongPollingBot;
 import org.telegram.telegrambots.longpolling.util.LongPollingSingleThreadUpdateConsumer;
+import org.telegram.telegrambots.meta.api.methods.AnswerCallbackQuery;
 import org.telegram.telegrambots.meta.api.methods.send.SendMessage;
 import org.telegram.telegrambots.meta.api.objects.CallbackQuery;
 import org.telegram.telegrambots.meta.api.objects.Update;
@@ -202,6 +203,13 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
     }
 
     private void handleCallbackQuery(CallbackQuery query) {
+        // Stops the loading spinner on the pressed button
+        try {
+            telegramClient.execute(AnswerCallbackQuery.builder().callbackQueryId(query.getId()).build());
+        } catch (TelegramApiException e) {
+            log.warn("Failed to answer callback query", e);
+        }
+
         String chatId = query.getMessage().getChatId().toString();
         String data = query.getData();
 

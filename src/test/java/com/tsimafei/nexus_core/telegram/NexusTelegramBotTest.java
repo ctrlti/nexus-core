@@ -6,6 +6,7 @@ import com.tsimafei.nexus_core.reminder.service.ReminderService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.telegram.telegrambots.meta.api.methods.AnswerCallbackQuery;
 import org.telegram.telegrambots.meta.api.methods.send.SendMessage;
 import org.telegram.telegrambots.meta.api.objects.CallbackQuery;
 import org.telegram.telegrambots.meta.api.objects.Chat;
@@ -97,6 +98,15 @@ class NexusTelegramBotTest {
         ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
         verify(telegramClient).execute(sent.capture());
         assertEquals("✅ Done for now. Next: <b>30.08 09:00</b>", sent.getValue().getText());
+    }
+
+    @Test
+    void buttonPress_shouldBeAnswered() throws Exception {
+        bot.consume(callbackUpdate("CANCEL_TASK_PICK"));
+
+        ArgumentCaptor<AnswerCallbackQuery> answer = ArgumentCaptor.forClass(AnswerCallbackQuery.class);
+        verify(telegramClient).execute(answer.capture());
+        assertEquals("cb-1", answer.getValue().getCallbackQueryId());
     }
 
     @Test
@@ -192,6 +202,7 @@ class NexusTelegramBotTest {
         message.setChat(Chat.builder().id(CHAT_ID).type("private").build());
 
         CallbackQuery query = new CallbackQuery();
+        query.setId("cb-1");
         query.setData(data);
         query.setMessage(message);
 
