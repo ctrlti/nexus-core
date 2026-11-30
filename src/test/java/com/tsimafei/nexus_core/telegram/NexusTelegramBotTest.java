@@ -91,6 +91,28 @@ class NexusTelegramBotTest {
     }
 
     @Test
+    void startAndStop_shouldBeAnnouncedToAdmins() throws Exception {
+        org.springframework.test.util.ReflectionTestUtils.setField(bot, "notifyAdmins", true);
+
+        bot.announceStart();
+        bot.announceStop();
+
+        ArgumentCaptor<SendMessage> sent = ArgumentCaptor.forClass(SendMessage.class);
+        verify(telegramClient, times(2)).execute(sent.capture());
+        assertEquals(String.valueOf(CHAT_ID), sent.getAllValues().get(0).getChatId());
+        assertEquals("🟢 Bot started.", sent.getAllValues().get(0).getText());
+        assertEquals("🔴 Bot is stopping.", sent.getAllValues().get(1).getText());
+    }
+
+    @Test
+    void announce_whenDatabaseIsDown_shouldNotThrow() {
+        org.springframework.test.util.ReflectionTestUtils.setField(bot, "notifyAdmins", true);
+        when(userService.getAdmins()).thenThrow(new IllegalStateException("db down"));
+
+        assertDoesNotThrow(() -> bot.announceStop());
+    }
+
+    @Test
     void dueReminder_refusedByTelegram_shouldNotBeRetried() throws Exception {
         Reminder reminder = reminder(1L, "Call doctor");
         when(reminderService.getDueReminders()).thenReturn(List.of(reminder));
