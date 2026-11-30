@@ -334,6 +334,22 @@ class NexusTelegramBotTest {
         verify(financeService, never()).addTransaction(any(), anyString(), any(), anyString(), anyString());
     }
 
+    @Test
+    void transactionTime_shouldBeShownInWarsawTime() throws Exception {
+        com.tsimafei.nexus_core.finance.domain.Transaction tx = new com.tsimafei.nexus_core.finance.domain.Transaction();
+        tx.setAccount(account("USD Cash"));
+        tx.setAmount(new java.math.BigDecimal("12.50"));
+        tx.setType("EXPENSE");
+        tx.setComment("coffee");
+        // 20:23 UTC is 21:23 in Warsaw in winter
+        tx.setCreatedAt(java.time.OffsetDateTime.of(2026, 11, 30, 20, 23, 0, 0, java.time.ZoneOffset.UTC));
+        when(financeService.getRecentTransactions(USER)).thenReturn(List.of(tx));
+
+        bot.consume(textUpdate("📜 History"));
+
+        assertTrue(onlyMessage().getText().contains("30.11 21:23"));
+    }
+
     private static com.tsimafei.nexus_core.finance.domain.Account account(String name) {
         com.tsimafei.nexus_core.finance.domain.Account account = new com.tsimafei.nexus_core.finance.domain.Account();
         account.setName(name);

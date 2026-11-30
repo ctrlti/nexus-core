@@ -55,6 +55,7 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
     private static final Logger log = LoggerFactory.getLogger(NexusTelegramBot.class);
     private static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern("dd.MM HH:mm");
     private static final DateTimeFormatter TIME_FORMATTER = DateTimeFormatter.ofPattern("HH:mm");
+    private static final java.time.ZoneId ZONE = java.time.ZoneId.of("Europe/Warsaw");
 
     private static final String BTN_TASKS = "📋 Tasks";
     private static final String BTN_BALANCE = "💰 Balance";
@@ -713,7 +714,10 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
         StringBuilder sb = new StringBuilder("<b>Recent Transactions (Last 10):</b>\n\n");
         for (Transaction tx : transactions) {
             String sign = "INCOME".equalsIgnoreCase(tx.getType()) ? "➕" : "➖";
-            String date = tx.getCreatedAt() != null ? tx.getCreatedAt().format(DATE_FORMATTER) : "recently";
+            // The driver returns UTC; show the time the user lives in
+            String date = tx.getCreatedAt() != null
+                    ? tx.getCreatedAt().atZoneSameInstant(ZONE).format(DATE_FORMATTER)
+                    : "recently";
             String comment = (tx.getComment() != null && !tx.getComment().isBlank()) ? (" — " + esc(tx.getComment())) : "";
 
             sb.append(String.format("%s <b>%.2f %s</b> (%s)%s\n<i>%s [%s]</i>\n\n",
