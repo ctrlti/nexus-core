@@ -290,7 +290,7 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
             } else if ("REMINDER".equals(state)) {
                 // "[dd.MM[.yyyy]] HH:mm text": the date part is optional
                 String firstToken = text.trim().split("\\s+", 2)[0];
-                int timeTokens = ReminderTimeParser.isDate(firstToken) ? 2 : 1;
+                int timeTokens = ReminderTimeParser.whenTokenCount(firstToken);
                 String[] split = text.trim().split("\\s+", timeTokens + 1);
                 if (split.length <= timeTokens || split[timeTokens].isBlank()) {
                     throw new IllegalArgumentException("Reminder text is missing");
@@ -305,15 +305,15 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
             } else if ("MONTHLY_REMINDER".equals(state)) {
                 String[] parts = text.split(" ", 3);
                 int day = Integer.parseInt(parts[0]);
-                LocalTime time = LocalTime.parse(parts[1], TIME_FORMATTER);
+                LocalTime time = ReminderTimeParser.parseTime(parts[1]);
                 String task = parts[2];
                 Reminder reminder = reminderService.createMonthlyReminder(task, day, time);
                 sendMessage(chatId, String.format("🔄 Monthly task set for day <b>%d</b> at <b>%s</b>!",
                         day, reminder.getRemindAt().format(TIME_FORMATTER)), buildTasksKeyboard(), null);
             } else if ("WEEKLY_REMINDER".equals(state)) {
                 String[] parts = text.split(" ", 3);
-                java.time.DayOfWeek day = java.time.DayOfWeek.valueOf(parts[0].toUpperCase());
-                LocalTime time = LocalTime.parse(parts[1], TIME_FORMATTER);
+                java.time.DayOfWeek day = ReminderTimeParser.parseDayOfWeek(parts[0]).orElseThrow();
+                LocalTime time = ReminderTimeParser.parseTime(parts[1]);
                 String task = parts[2];
                 Reminder reminder = reminderService.createWeeklyReminder(task, day, time);
                 sendMessage(chatId, String.format("🔄 Weekly reminder set for <b>%s</b> at <b>%s</b>!",
@@ -697,22 +697,22 @@ public class NexusTelegramBot implements SpringLongPollingBot, LongPollingSingle
             String frequency = parts[1].toLowerCase();
 
             if ("weekly".equals(frequency)) {
-                java.time.DayOfWeek day = java.time.DayOfWeek.valueOf(parts[2].toUpperCase());
-                LocalTime time = LocalTime.parse(parts[3], TIME_FORMATTER);
+                java.time.DayOfWeek day = ReminderTimeParser.parseDayOfWeek(parts[2]).orElseThrow();
+                LocalTime time = ReminderTimeParser.parseTime(parts[3]);
                 String taskText = text.substring(text.indexOf(parts[3]) + parts[3].length()).trim();
 
                 Reminder reminder = reminderService.createWeeklyReminder(taskText, day, time);
                 sendMessage(chatId, String.format("🔄 Weekly reminder set for <b>%s</b> at <b>%s</b>!",
                         day, reminder.getRemindAt().format(TIME_FORMATTER)), buildTasksKeyboard(), null);
             } else if ("daily".equals(frequency)) {
-                LocalTime time = LocalTime.parse(parts[2], TIME_FORMATTER);
+                LocalTime time = ReminderTimeParser.parseTime(parts[2]);
                 String taskText = text.substring(text.indexOf(parts[2]) + parts[2].length()).trim();
                 Reminder reminder = reminderService.createDailyReminder(taskText, time);
                 sendMessage(chatId, String.format("🔄 Daily reminder set for <b>%s</b>!",
                         reminder.getRemindAt().format(TIME_FORMATTER)), buildTasksKeyboard(), null);
             } else if ("monthly".equals(frequency)) {
                 int day = Integer.parseInt(parts[2]);
-                LocalTime time = LocalTime.parse(parts[3], TIME_FORMATTER);
+                LocalTime time = ReminderTimeParser.parseTime(parts[3]);
                 String taskText = text.substring(text.indexOf(parts[3]) + parts[3].length()).trim();
                 Reminder reminder = reminderService.createMonthlyReminder(taskText, day, time);
                 sendMessage(chatId, String.format("🔄 Monthly reminder set for day <b>%d</b> at <b>%s</b>!",

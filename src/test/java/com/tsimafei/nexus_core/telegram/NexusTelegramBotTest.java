@@ -137,6 +137,41 @@ class NexusTelegramBotTest {
     }
 
     @Test
+    void reminderWithDayWord_shouldSplitTimeAndText() {
+        when(reminderService.createOneTimeReminder(anyString(), any(LocalDateTime.class)))
+                .thenAnswer(inv -> new Reminder(inv.getArgument(0), inv.getArgument(1), "NONE"));
+
+        bot.consume(textUpdate("⏰ One-time Reminder"));
+        bot.consume(textUpdate("завтра 9:00 Gym and sauna"));
+
+        ArgumentCaptor<LocalDateTime> at = ArgumentCaptor.forClass(LocalDateTime.class);
+        verify(reminderService).createOneTimeReminder(org.mockito.ArgumentMatchers.eq("Gym and sauna"), at.capture());
+        assertEquals(LocalDateTime.now().toLocalDate().plusDays(1).atTime(9, 0), at.getValue());
+    }
+
+    @Test
+    void relativeReminder_shouldSplitTimeAndText() {
+        when(reminderService.createOneTimeReminder(anyString(), any(LocalDateTime.class)))
+                .thenAnswer(inv -> new Reminder(inv.getArgument(0), inv.getArgument(1), "NONE"));
+
+        bot.consume(textUpdate("⏰ One-time Reminder"));
+        bot.consume(textUpdate("30m Take the laundry out"));
+
+        verify(reminderService).createOneTimeReminder(org.mockito.ArgumentMatchers.eq("Take the laundry out"), any(LocalDateTime.class));
+    }
+
+    @Test
+    void weeklyReminder_shouldAcceptShortRussianDay() {
+        when(reminderService.createWeeklyReminder(anyString(), any(), any()))
+                .thenAnswer(inv -> new Reminder(inv.getArgument(0), LocalDateTime.of(2026, 12, 7, 10, 0), "WEEKLY"));
+
+        bot.consume(textUpdate("🔄 Weekly Reminder"));
+        bot.consume(textUpdate("пн 9:30 Team sync"));
+
+        verify(reminderService).createWeeklyReminder("Team sync", java.time.DayOfWeek.MONDAY, java.time.LocalTime.of(9, 30));
+    }
+
+    @Test
     void reminderWithoutText_shouldBeRejected() {
         bot.consume(textUpdate("⏰ One-time Reminder"));
         bot.consume(textUpdate("25.12 10:00"));

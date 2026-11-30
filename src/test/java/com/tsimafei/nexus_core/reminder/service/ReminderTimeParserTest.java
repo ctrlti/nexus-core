@@ -80,6 +80,59 @@ class ReminderTimeParserTest {
     }
 
     @Test
+    void todayAndTomorrowWords_shouldWorkInBothLanguages() {
+        assertEquals(LocalDateTime.of(2026, 11, 29, 18, 0), ReminderTimeParser.parse("today 18:00", NOW));
+        assertEquals(LocalDateTime.of(2026, 11, 29, 18, 0), ReminderTimeParser.parse("Сегодня 18:00", NOW));
+        assertEquals(LocalDateTime.of(2026, 11, 30, 9, 0), ReminderTimeParser.parse("tomorrow 9:00", NOW));
+        assertEquals(LocalDateTime.of(2026, 11, 30, 9, 0), ReminderTimeParser.parse("завтра 9:00", NOW));
+    }
+
+    @Test
+    void todayWithPassedTime_shouldBeRejected() {
+        assertThrows(ReminderTimeParser.PastTimeException.class, () -> ReminderTimeParser.parse("today 10:00", NOW));
+    }
+
+    @Test
+    void weekday_shouldBeNextSuchDay() {
+        // NOW is Sunday 29.11.2026
+        assertEquals(LocalDateTime.of(2026, 12, 4, 10, 0), ReminderTimeParser.parse("fri 10:00", NOW));
+        assertEquals(LocalDateTime.of(2026, 11, 30, 10, 0), ReminderTimeParser.parse("пн 10:00", NOW));
+        assertEquals(LocalDateTime.of(2026, 12, 1, 10, 0), ReminderTimeParser.parse("Tuesday 10:00", NOW));
+    }
+
+    @Test
+    void weekdayToday_shouldBeTodayOrNextWeek() {
+        assertEquals(LocalDateTime.of(2026, 11, 29, 20, 0), ReminderTimeParser.parse("sun 20:00", NOW));
+        assertEquals(LocalDateTime.of(2026, 12, 6, 9, 0), ReminderTimeParser.parse("вс 9:00", NOW));
+    }
+
+    @Test
+    void relativeTimes_shouldBeAddedToNow() {
+        assertEquals(NOW.plusMinutes(30), ReminderTimeParser.parse("30m", NOW));
+        assertEquals(NOW.plusMinutes(30), ReminderTimeParser.parse("30м", NOW));
+        assertEquals(NOW.plusHours(2), ReminderTimeParser.parse("2h", NOW));
+        assertEquals(NOW.plusHours(2), ReminderTimeParser.parse("2Ч", NOW));
+        assertEquals(NOW.plusDays(1), ReminderTimeParser.parse("1d", NOW));
+        assertEquals(NOW.plusDays(3), ReminderTimeParser.parse("3д", NOW));
+    }
+
+    @Test
+    void zeroOrUnknownRelative_shouldBeRejected() {
+        assertThrows(IllegalArgumentException.class, () -> ReminderTimeParser.parse("0m", NOW));
+        assertThrows(DateTimeParseException.class, () -> ReminderTimeParser.parse("5w", NOW));
+        assertThrows(DateTimeParseException.class, () -> ReminderTimeParser.parse("someday 10:00", NOW));
+    }
+
+    @Test
+    void whenTokenCount_shouldCountDayPart() {
+        assertEquals(1, ReminderTimeParser.whenTokenCount("18:30"));
+        assertEquals(1, ReminderTimeParser.whenTokenCount("30m"));
+        assertEquals(2, ReminderTimeParser.whenTokenCount("25.12"));
+        assertEquals(2, ReminderTimeParser.whenTokenCount("Tomorrow"));
+        assertEquals(2, ReminderTimeParser.whenTokenCount("пт"));
+    }
+
+    @Test
     void extraSpaces_shouldBeIgnored() {
         assertEquals(LocalDateTime.of(2026, 12, 25, 10, 0), ReminderTimeParser.parse("  25.12   10:00 ", NOW));
     }
